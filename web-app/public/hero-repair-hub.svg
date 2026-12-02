@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 280" role="img" aria-label="WiFast Repair Hub Web Banner">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#071124"/>
+      <stop offset="50%" stop-color="#0F2752"/>
+      <stop offset="100%" stop-color="#063B4D"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <radialGradient id="glowLeft" cx="25%" cy="35%" r="55%">
+      <stop offset="0%" stop-color="#2563EB" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#2563EB" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowRight" cx="80%" cy="65%" r="50%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="960" height="280" fill="url(#bgGrad)"/>
+  <rect width="960" height="280" fill="url(#glowLeft)"/>
+  <rect width="960" height="280" fill="url(#glowRight)"/>
+  <!-- Circuit Grid -->
+  <g stroke="rgba(148,163,184,0.14)" stroke-width="1.5" fill="none">
+    <path d="M40 60 H220 L250 90 H420"/>
+    <path d="M70 215 H290 L330 175 H540"/>
+    <path d="M580 55 H760 L795 90 H920"/>
+    <path d="M620 225 H810 L850 185 H930"/>
+    <circle cx="220" cy="60" r="4" fill="#3B82F6"/>
+    <circle cx="420" cy="90" r="4" fill="#10B981"/>
+    <circle cx="760" cy="55" r="4" fill="#60A5FA"/>
+    <circle cx="850" cy="185" r="4" fill="#34D399"/>
+  </g>
+  <!-- Stylized PisoWiFi & Router Hardware Node -->
+  <g transform="translate(650, 58)">
+    <rect x="0" y="62" width="230" height="104" rx="16" fill="#0B1933" stroke="rgba(96,165,250,0.45)" stroke-width="2"/>
+    <rect x="22" y="88" width="110" height="14" rx="7" fill="#162D59"/>
+    <rect x="22" y="114" width="76" height="10" rx="5" fill="#1E3A70"/>
+    <circle cx="176" cy="100" r="8" fill="#10B981"/>
+    <circle cx="202" cy="100" r="8" fill="#3B82F6"/>
+    <circle cx="176" cy="128" r="8" fill="#F59E0B"/>
+    <circle cx="202" cy="128" r="8" fill="#60A5FA"/>
+    <!-- Antennas & WiFi waves -->
+    <rect x="44" y="14" width="10" height="48" rx="5" fill="#3B82F6"/>
+    <rect x="176" y="14" width="10" height="48" rx="5" fill="#10B981"/>
+    <path d="M84 44 a34 34 0 0 1 62 0" fill="none" stroke="#60A5FA" stroke-width="4" stroke-linecap="round"/>
+    <path d="M97 56 a18 18 0 0 1 36 0" fill="none" stroke="#6EE7B7" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <!-- Left Hero Headline & Live Status Pill -->
+  <g transform="translate(52, 54)">
+    <rect x="0" y="0" width="268" height="30" rx="15" fill="rgba(16,185,129,0.18)" stroke="rgba(16,185,129,0.5)"/>
+    <circle cx="18" cy="15" r="5" fill="#10B981"/>
+    <text x="32" y="20" fill="#6EE7B7" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">REAL-TIME CLOUD OPERATIONS HUB</text>
+    <text x="0" y="76" fill="#F8FAFC" font-family="Segoe UI, system-ui, sans-serif" font-size="34" font-weight="800">WiFast Network Philippines</text>
+    <text x="0" y="108" fill="#CBD5E1" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="500">PisoWiFi • Tubig Machine • Aircon • Computer &amp; Parts Delivery</text>
+    <rect x="0" y="132" width="160" height="6" rx="3" fill="url(#accentGrad)"/>
+    <text x="0" y="166" fill="#93C5FD" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="600">Web • Windows • Android Unified Workspace</text>
+  </g>
+</svg>

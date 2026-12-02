@@ -1,0 +1,15 @@
+{
+  "name": "wifast-repair-hub-web",
+  "version": "1.0.0",
+  "description": "WiFast Repair Hub Web Application — synced in real time with Android & Windows across Customer, Technician, Manager, and Admin workspaces.",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node server.mjs",
+    "test": "node --test test/web-app.test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

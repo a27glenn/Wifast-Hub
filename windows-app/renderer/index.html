@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WiFast Repair Hub</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.png" type="image/png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="appRoot">
+    <!-- Auth View (Aligned with Android AuthScreen) -->
+    <section id="authView" class="auth-shell">
+      <div class="auth-card">
+        <div class="hero-banner-wrap">
+          <img src="/hero-repair-hub.jpg" alt="WiFast Repair Hub technician repairing PisoWiFi and router equipment" class="hero-banner-img" />
+        </div>
+
+        <div class="auth-hero">
+          <img src="/icon.png" alt="WiFast Repair Hub Logo" class="brand-logo" />
+          <div>
+            <span class="pill pill-info">Android + Windows Synced</span>
+            <h1>WiFast Repair Hub</h1>
+            <p class="muted">Repair Services. Trusted Technicians. Reliable Solutions.</p>
+          </div>
+        </div>
+
+        <div class="feature-grid">
+          <div class="feature-tile">
+            <strong>PisoWiFi, Networking &amp; Tech Repairs</strong>
+            <span>Request repairs across specialized technical categories in the Philippines.</span>
+          </div>
+          <div class="feature-tile">
+            <strong>Admin-Verified Technicians &amp; Transparent Quotes</strong>
+            <span>Review itemized labor, parts, and travel quotations before work begins.</span>
+          </div>
+          <div class="feature-tile">
+            <strong>Live Tracking, FAQ &amp; Invoice Verification</strong>
+            <span>Track repairs on the map, browse self-service FAQs, and verify GCash/Cash invoices.</span>
+          </div>
+        </div>
+
+        <button id="googleSignInBtn" class="btn btn-primary btn-lg" type="button">
+          <span class="btn-icon">G</span> Sign in with Google
+        </button>
+
+        <div id="authStatusBanner" class="banner hidden"></div>
+
+        <div class="divider-row">
+          <button id="toggleRegisterBtn" class="btn btn-outline btn-lg" type="button">
+            Create User (Register)
+          </button>
+        </div>
+
+        <form id="registerForm" class="card-inset hidden">
+          <h3>Create New Account</h3>
+          <p class="muted small">Choose Customer, Apply as Technician, or Apply as Manager, then link your Google account.</p>
+
+          <div class="chip-row mt-8" id="regRoleChips">
+            <button class="chip active" data-reg-role="CUSTOMER" type="button">Customer</button>
+            <button class="chip" data-reg-role="TECHNICIAN" type="button">Technician</button>
+            <button class="chip" data-reg-role="MANAGER" type="button">Apply as Operations Manager</button>
+          </div>
+          <input id="regRole" type="hidden" value="CUSTOMER" />
+
+          <div class="form-grid mt-12">
+            <label>
+              Full Name *
+              <input id="regName" type="text" placeholder="Juan Dela Cruz" required />
+            </label>
+            <label>
+              Phone Number *
+              <input id="regPhone" type="tel" placeholder="0917 123 4567" required />
+            </label>
+            <label>
+              City / Service Area *
+              <input id="regCity" type="text" placeholder="e.g., Quezon City" required />
+            </label>
+            <label>
+              Address / Department Notes (Optional)
+              <input id="regAddress" type="text" placeholder="House #, Street, Barangay" />
+            </label>
+          </div>
+          <label class="mt-8">
+            Referral / Affiliate ID (Optional)
+            <input id="regReferralCode" type="text" placeholder="e.g., WF123456" />
+          </label>
+          <button id="registerGoogleSubmitBtn" class="btn btn-emerald btn-lg mt-12" type="submit">
+            Create Customer with Google
+          </button>
+        </form>
+
+        <p class="muted small mt-12" style="text-align:center;">
+          Sign in with Google to choose Customer, Technician, Manager, or Admin.
+        </p>
+      </div>
+    </section>
+
+    <!-- Post-Sign-In Role Picker (Aligned with Android PostSignInRolePickerScreen) -->
+    <section id="rolePickerView" class="auth-shell hidden">
+      <div class="auth-card" id="rolePickerCard"></div>
+    </section>
+
+    <!-- Main Desktop Workspace -->
+    <div id="workspaceView" class="workspace hidden">
+      <aside class="sidebar">
+        <div class="sidebar-brand">
+          <img src="/icon.png" alt="WiFast Repair Hub Logo" class="sidebar-logo" />
+          <div>
+            <div class="brand-title">WiFast Hub</div>
+            <div class="brand-sub">Windows Desktop</div>
+          </div>
+        </div>
+
+        <nav class="nav-list" id="navList">
+          <button class="nav-item active" data-tab="repairs" type="button">
+            <span>🔧</span> My Repairs &amp; Tracker <span id="badgeActiveRepairs" class="nav-badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-tab="new-request" type="button">
+            <span>➕</span> New Repair Request
+          </button>
+          <button class="nav-item" data-tab="estimator" type="button">
+            <span>🧮</span> Cost Estimator
+          </button>
+          <button class="nav-item" data-tab="shop" type="button">
+            <span>🛒</span> Parts &amp; Tech Shop <span id="badgeOrders" class="nav-badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-tab="techs" type="button">
+            <span>🛡️</span> Verified Technicians
+          </button>
+          <button class="nav-item" data-tab="affiliate" type="button">
+            <span>🎁</span> Affiliate Partner
+          </button>
+          <button class="nav-item" data-tab="pisowifi-partner" type="button">
+            <span>📡</span> PisoWiFi Partner
+          </button>
+          <button class="nav-item" data-tab="alerts" type="button">
+            <span>🔔</span> Alerts &amp; FAQ <span id="badgeUnreadAlerts" class="nav-badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-tab="profile" type="button">
+            <span>👤</span> Account &amp; Sync
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="sync-pill">
+            <span class="dot-live"></span>
+            <span>Live Cloud Sync</span>
+          </div>
+          <div id="sidebarUserSummary" class="user-chip"></div>
+          <button id="signOutBtn" class="btn btn-outline btn-sm" type="button">Sign Out</button>
+        </div>
+      </aside>
+
+      <main class="main-area">
+        <header class="topbar">
+          <div>
+            <h2 id="pageTitle">My Repairs &amp; Live Tracker</h2>
+            <p id="pageSubtitle" class="muted small">Synced in real time with WiFast Android &amp; Cloud.</p>
+          </div>
+          <div class="topbar-actions">
+            <button id="aiAssistantBtn" class="btn btn-outline btn-sm" type="button">
+              ✨ AI Assistant
+            </button>
+            <button id="reopenRolePickerBtn" class="btn btn-outline btn-sm" type="button">
+              Role
+            </button>
+            <button id="messengerSupportBtn" class="btn btn-outline btn-sm" type="button">
+              💬 Contact Admin FB
+            </button>
+            <button id="quickNewRepairBtn" class="btn btn-primary btn-sm" type="button">
+              + Book Repair
+            </button>
+          </div>
+        </header>
+
+        <div id="roleSwitcherBar" class="role-switcher-bar hidden"></div>
+        <div id="roleContextBanner"></div>
+        <div id="liveBannerHost"></div>
+        <div id="toastBanner" class="toast hidden"></div>
+
+        <!-- Tab Panels -->
+        <section id="tab-repairs" class="tab-panel"></section>
+        <section id="tab-new-request" class="tab-panel hidden"></section>
+        <section id="tab-estimator" class="tab-panel hidden"></section>
+        <section id="tab-shop" class="tab-panel hidden"></section>
+        <section id="tab-techs" class="tab-panel hidden"></section>
+        <section id="tab-affiliate" class="tab-panel hidden"></section>
+        <section id="tab-pisowifi-partner" class="tab-panel hidden"></section>
+        <section id="tab-alerts" class="tab-panel hidden"></section>
+        <section id="tab-profile" class="tab-panel hidden"></section>
+        <section id="tab-dynamic" class="tab-panel hidden"></section>
+      </main>
+    </div>
+
+    <!-- Modal Container -->
+    <div id="modalBackdrop" class="modal-backdrop hidden">
+      <div id="modalDialog" class="modal-card" role="dialog" aria-modal="true"></div>
+    </div>
+  </div>
+
+  <script>
+    window.__wifastAppBooted = false;
+    window.addEventListener("error", function () {
+      if (!window.__wifastAppBooted) {
+        var b = document.getElementById("authStatusBanner");
+        if (b) {
+          b.className = "banner error";
+          b.innerHTML = 'Unable to connect to WiFast Cloud services. Check your internet connection and <button type="button" class="btn btn-outline btn-sm" style="margin-left:8px;" onclick="location.reload()">Retry</button>';
+        }
+      }
+    });
+    setTimeout(function () {
+      if (!window.__wifastAppBooted) {
+        var b = document.getElementById("authStatusBanner");
+        if (b && b.classList.contains("hidden")) {
+          b.className = "banner error";
+          b.innerHTML = 'WiFast Cloud SDK is taking longer than usual to load. Verify internet access and <button type="button" class="btn btn-outline btn-sm" style="margin-left:8px;" onclick="location.reload()">Retry</button>';
+        }
+      }
+    }, 9000);
+  </script>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "name": "WiFast Repair Hub",
+  "description": "Repair Services. Trusted Technicians. Reliable Solutions. Connect customers with verified repair technicians for PisoWiFi, networking, computers, and electronics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

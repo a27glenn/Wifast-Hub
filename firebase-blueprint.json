@@ -1,0 +1,920 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized WiFast administrator account record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Administrator-configured platform rules, commission rate, and payment methods.",
+      "type": "object",
+      "properties": {
+        "commissionRatePercent": { "type": "integer" },
+        "paymentMethods": { "type": "array" },
+        "requireCustomerQuotationApproval": { "type": "boolean" },
+        "gcashMerchantName": { "type": "string" },
+        "gcashMerchantNumber": { "type": "string" },
+        "facebookPageUrl": { "type": "string" },
+        "appInviteBaseUrl": { "type": "string" },
+        "productShareBaseUrl": { "type": "string" },
+        "deliveryBaseFeeCentavos": { "type": "integer" },
+        "deliveryPerKmFeeCentavos": { "type": "integer" },
+        "defaultLaborCentavos": { "type": "integer" },
+        "affiliateFlatCommissionCentavos": { "type": "integer" },
+        "affiliateRepairPercent": { "type": "integer" },
+        "affiliateProductPercent": { "type": "integer" },
+        "affiliateAppBonusCentavos": { "type": "integer" },
+        "notificationBeepEnabled": { "type": "boolean" },
+        "notificationBeepPreset": { "type": "string", "enum": ["CLASSIC_BEEP", "DOUBLE_ALERT", "CHIME", "URGENT_BUZZ", "SOFT_PING", "CUSTOM"] },
+        "notificationBeepFreqHz": { "type": "integer" },
+        "notificationBeepDurationMs": { "type": "integer" },
+        "notificationBeepRepeat": { "type": "integer" },
+        "notificationBeepVolume": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "commissionRatePercent",
+        "paymentMethods",
+        "requireCustomerQuotationApproval",
+        "gcashMerchantName",
+        "gcashMerchantNumber",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered marketplace user profile with PII isolated to owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "city": { "type": "string" },
+        "role": { "type": "string", "enum": ["CUSTOMER", "TECHNICIAN", "MANAGER", "CO_ADMIN", "ADMIN"] },
+        "avatarUrl": { "type": "string" },
+        "affiliateCode": { "type": "string" },
+        "referredByCode": { "type": "string" },
+        "referredByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "phone", "address", "city", "role", "createdAt", "updatedAt"]
+    },
+    "TechnicianProfile": {
+      "title": "TechnicianProfile",
+      "description": "Public technician marketplace profile and approval status.",
+      "type": "object",
+      "properties": {
+        "techId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "serviceArea": { "type": "string" },
+        "specialties": { "type": "array" },
+        "bio": { "type": "string" },
+        "approvalStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "SUSPENDED"] },
+        "ratingAvg": { "type": "number" },
+        "ratingCount": { "type": "integer" },
+        "completedJobsCount": { "type": "integer" },
+        "lastReviewJobId": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "locationLabel": { "type": "string" },
+        "locationUpdatedAt": { "type": "string", "format": "date-time" },
+        "photoBase64": { "type": "string" },
+        "phone": { "type": "string" },
+        "isOnline": { "type": "boolean" },
+        "availabilityUpdatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "techId",
+        "displayName",
+        "serviceArea",
+        "specialties",
+        "bio",
+        "approvalStatus",
+        "ratingAvg",
+        "ratingCount",
+        "completedJobsCount",
+        "lastReviewJobId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TechnicianVerification": {
+      "title": "TechnicianVerification",
+      "description": "Private technician PII and verification documents.",
+      "type": "object",
+      "properties": {
+        "techId": { "type": "string" },
+        "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "govIdType": { "type": "string" },
+        "govIdNumber": { "type": "string" },
+        "verificationDocBase64": { "type": "string" },
+        "rejectionReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["techId", "phone", "address", "govIdType", "govIdNumber", "verificationDocBase64", "rejectionReason", "createdAt", "updatedAt"]
+    },
+    "RepairJob": {
+      "title": "RepairJob",
+      "description": "Core repair service job connecting customer and approved technician.",
+      "type": "object",
+      "properties": {
+        "jobCode": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "category": { "type": "string" },
+        "deviceModel": { "type": "string" },
+        "problemDescription": { "type": "string" },
+        "cityArea": { "type": "string" },
+        "preferredSchedule": { "type": "string" },
+        "preferredDateMillis": { "type": "integer" },
+        "customerLatitude": { "type": "number" },
+        "customerLongitude": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "PENDING", "OPEN", "ACCEPTED", "INSPECTION", "QUOTATION_SUBMITTED",
+            "AWAITING_APPROVAL", "APPROVED", "IN_PROGRESS", "AWAITING_PARTS",
+            "COMPLETED", "CUSTOMER_CONFIRMED", "CLOSED", "CANCELLED", "DISPUTED"
+          ]
+        },
+        "technicianId": { "type": "string" },
+        "technicianName": { "type": "string" },
+        "activeQuotationId": { "type": "string" },
+        "quotedLaborCentavos": { "type": "integer" },
+        "quotedPartsCentavos": { "type": "integer" },
+        "extraPartsCentavos": { "type": "integer" },
+        "extraPartsDescription": { "type": "string" },
+        "quotedTravelCentavos": { "type": "integer" },
+        "quotedOtherCentavos": { "type": "integer" },
+        "discountCentavos": { "type": "integer" },
+        "discountReason": { "type": "string" },
+        "quotedTotalCentavos": { "type": "integer" },
+        "paymentStatus": { "type": "string", "enum": ["UNPAID", "PARTIAL", "PAID", "VERIFIED"] },
+        "paidAmountCentavos": { "type": "integer" },
+        "commissionRatePercent": { "type": "integer" },
+        "commissionCentavos": { "type": "integer" },
+        "technicianEarningsCentavos": { "type": "integer" },
+        "hasReview": { "type": "boolean" },
+        "memberUids": { "type": "array" },
+        "latestNotes": { "type": "string" },
+        "fieldTrackingStatus": { "type": "string", "enum": ["NONE", "ON_THE_WAY", "NEAR_LOCATION", "ARRIVED"] },
+        "fieldTrackingNote": { "type": "string" },
+        "fieldTrackingUpdatedAt": { "type": "string", "format": "date-time" },
+        "scheduleStatus": { "type": "string", "enum": ["ON_SCHEDULE", "RESCHEDULED", "DELAYED"] },
+        "scheduleRemarks": { "type": "string" },
+        "rescheduledByCustomer": { "type": "boolean" },
+        "requestedTechnicianId": { "type": "string" },
+        "requestedTechnicianName": { "type": "string" },
+        "managerApprovalStatus": { "type": "string", "enum": ["NONE", "PENDING", "APPROVED", "REJECTED"] },
+        "assignedByManagerId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "referredByCode": { "type": "string" },
+        "referredByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "jobCode", "customerId", "customerName", "category", "deviceModel",
+        "problemDescription", "cityArea", "preferredSchedule", "status",
+        "technicianId", "technicianName", "activeQuotationId",
+        "quotedLaborCentavos", "quotedPartsCentavos", "quotedTravelCentavos",
+        "quotedOtherCentavos", "quotedTotalCentavos", "paymentStatus",
+        "paidAmountCentavos", "commissionRatePercent", "commissionCentavos",
+        "technicianEarningsCentavos", "hasReview", "memberUids", "latestNotes",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "JobContact": {
+      "title": "JobContact",
+      "description": "Private customer phone and exact street address for an assigned repair job.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "fullAddress": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "customerId", "contactPhone", "fullAddress", "memberUids", "createdAt", "updatedAt"]
+    },
+    "Quotation": {
+      "title": "Quotation",
+      "description": "Versioned repair quotation breakdown submitted by assigned technician.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "technicianId": { "type": "string" },
+        "technicianName": { "type": "string" },
+        "version": { "type": "integer" },
+        "laborCentavos": { "type": "integer" },
+        "partsCentavos": { "type": "integer" },
+        "travelCentavos": { "type": "integer" },
+        "otherCentavos": { "type": "integer" },
+        "discountCentavos": { "type": "integer" },
+        "discountReason": { "type": "string" },
+        "totalCentavos": { "type": "integer" },
+        "notes": { "type": "string" },
+        "estimatedCompletion": { "type": "string" },
+        "approvalStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "SUPERSEDED"] },
+        "rejectionReason": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "jobId", "customerId", "technicianId", "technicianName", "version",
+        "laborCentavos", "partsCentavos", "travelCentavos", "otherCentavos",
+        "totalCentavos", "notes", "estimatedCompletion", "approvalStatus",
+        "rejectionReason", "memberUids", "createdAt", "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Job-scoped chat message between customer, technician, and dispute-resolving admin.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["CUSTOMER", "TECHNICIAN", "ADMIN"] },
+        "text": { "type": "string" },
+        "attachmentBase64": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "readBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "senderId", "senderName", "senderRole", "text", "attachmentBase64", "memberUids", "readBy", "createdAt"]
+    },
+    "RepairPhoto": {
+      "title": "RepairPhoto",
+      "description": "Repair documentation photo attached to a job stage.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string" },
+        "uploaderId": { "type": "string" },
+        "uploaderName": { "type": "string" },
+        "uploaderRole": { "type": "string", "enum": ["CUSTOMER", "TECHNICIAN", "ADMIN"] },
+        "stage": { "type": "string", "enum": ["CUSTOMER_PROBLEM", "INSPECTION", "BEFORE_REPAIR", "DURING_REPAIR", "AFTER_REPAIR", "RECEIPT"] },
+        "caption": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "uploaderId", "uploaderName", "uploaderRole", "stage", "caption", "imageBase64", "mimeType", "memberUids", "createdAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Customer payment record requiring authorized admin verification.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string" },
+        "jobCode": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "technicianId": { "type": "string" },
+        "technicianName": { "type": "string" },
+        "amountCentavos": { "type": "integer" },
+        "method": { "type": "string" },
+        "referenceNumber": { "type": "string" },
+        "receiptImageBase64": { "type": "string" },
+        "verificationStatus": { "type": "string", "enum": ["PENDING_VERIFICATION", "VERIFIED", "REJECTED"] },
+        "verifiedBy": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "jobId", "jobCode", "customerId", "customerName", "technicianId",
+        "technicianName", "amountCentavos", "method", "referenceNumber",
+        "receiptImageBase64", "verificationStatus", "verifiedBy", "notes",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "CommissionEntry": {
+      "title": "CommissionEntry",
+      "description": "Single per-job commission and technician earnings ledger entry keyed by jobId.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string" },
+        "jobCode": { "type": "string" },
+        "customerId": { "type": "string" },
+        "technicianId": { "type": "string" },
+        "technicianName": { "type": "string" },
+        "category": { "type": "string" },
+        "laborCentavos": { "type": "integer" },
+        "partsCentavos": { "type": "integer" },
+        "travelCentavos": { "type": "integer" },
+        "otherCentavos": { "type": "integer" },
+        "discountCentavos": { "type": "integer" },
+        "discountReason": { "type": "string" },
+        "totalCustomerChargeCentavos": { "type": "integer" },
+        "commissionRatePercent": { "type": "integer" },
+        "commissionCentavos": { "type": "integer" },
+        "technicianLaborEarningsCentavos": { "type": "integer" },
+        "technicianTotalPayableCentavos": { "type": "integer" },
+        "settlementStatus": { "type": "string", "enum": ["UNSETTLED", "SETTLED", "PAID_OUT"] },
+        "payoutRequestId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "jobId", "jobCode", "customerId", "technicianId", "technicianName",
+        "category", "laborCentavos", "partsCentavos", "travelCentavos",
+        "otherCentavos", "totalCustomerChargeCentavos", "commissionRatePercent",
+        "commissionCentavos", "technicianLaborEarningsCentavos",
+        "technicianTotalPayableCentavos", "settlementStatus", "payoutRequestId",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "PayoutRequest": {
+      "title": "PayoutRequest",
+      "description": "Technician payout request and admin disbursement record.",
+      "type": "object",
+      "properties": {
+        "technicianId": { "type": "string" },
+        "technicianName": { "type": "string" },
+        "amountCentavos": { "type": "integer" },
+        "method": { "type": "string" },
+        "accountDetails": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "PAID", "REJECTED"] },
+        "payoutReference": { "type": "string" },
+        "adminNotes": { "type": "string" },
+        "ledgerJobIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "technicianId", "technicianName", "amountCentavos", "method",
+        "accountDetails", "status", "payoutReference", "adminNotes",
+        "ledgerJobIds", "createdAt", "updatedAt"
+      ]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Customer rating and review for a completed repair job, keyed by jobId.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string" },
+        "jobCode": { "type": "string" },
+        "orderId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "technicianId": { "type": "string" },
+        "technicianName": { "type": "string" },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string" },
+        "adminEditAuthorized": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "jobId", "jobCode", "customerId", "customerName", "technicianId",
+        "technicianName", "rating", "comment", "adminEditAuthorized",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "Dispute": {
+      "title": "Dispute",
+      "description": "Job dispute opened by customer or technician and resolved by admin.",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "string" },
+        "jobCode": { "type": "string" },
+        "openedBy": { "type": "string" },
+        "openedByName": { "type": "string" },
+        "customerId": { "type": "string" },
+        "technicianId": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "UNDER_REVIEW", "RESOLVED", "CLOSED"] },
+        "resolutionNotes": { "type": "string" },
+        "resolvedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "jobId", "jobCode", "openedBy", "openedByName", "customerId",
+        "technicianId", "reason", "details", "status", "resolutionNotes",
+        "resolvedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "In-app notification targeted to a specific recipient.",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "type": { "type": "string" },
+        "relatedJobId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientId", "title", "body", "type", "relatedJobId", "read", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable financial and administrative audit trail.",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "actorName", "actorRole", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "ManagerRecord": {
+      "title": "ManagerRecord",
+      "description": "Administrator-provisioned manager account authorized to monitor customers, technicians, and repair jobs.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "phone": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "ACTIVE", "SUSPENDED", "REJECTED"] },
+        "uid": { "type": "string" },
+        "photoBase64": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "notes", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "RepairCategory": {
+      "title": "RepairCategory",
+      "description": "Administrator-managed repair category or other technical service.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "serviceType": { "type": "string", "enum": ["REPAIR_CATEGORY", "OTHER_SERVICE"] },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "description", "serviceType", "active", "sortOrder", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "CoAdminRecord": {
+      "title": "CoAdminRecord",
+      "description": "Co-Administrator account provisioned exclusively by the primary administrator (a27glenn@gmail.com).",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "notes", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DirectConversation": {
+      "title": "DirectConversation",
+      "description": "Cross-role messaging thread connecting customers, technicians, managers, co-admins, and administrators.",
+      "type": "object",
+      "properties": {
+        "channelType": { "type": "string", "enum": ["DIRECT", "SUPPORT"] },
+        "participantIds": { "type": "array" },
+        "participantNames": { "type": "object" },
+        "participantRoles": { "type": "object" },
+        "subject": { "type": "string" },
+        "relatedJobId": { "type": "string" },
+        "lastMessageText": { "type": "string" },
+        "lastSenderId": { "type": "string" },
+        "lastSenderName": { "type": "string" },
+        "unreadBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "channelType", "participantIds", "participantNames", "participantRoles",
+        "subject", "relatedJobId", "lastMessageText", "lastSenderId",
+        "lastSenderName", "unreadBy", "createdAt", "updatedAt"
+      ]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Message inside a cross-role conversation thread.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["CUSTOMER", "TECHNICIAN", "MANAGER", "CO_ADMIN", "ADMIN"] },
+        "text": { "type": "string" },
+        "attachmentBase64": { "type": "string" },
+        "participantIds": { "type": "array" },
+        "readBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "conversationId", "senderId", "senderName", "senderRole",
+        "text", "attachmentBase64", "participantIds", "readBy", "createdAt"
+      ]
+    },
+    "ProductItem": {
+      "title": "ProductItem",
+      "description": "Marketplace hardware, parts, and networking product managed by managers and admins.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "brandModel": { "type": "string" },
+        "priceCentavos": { "type": "integer" },
+        "stockCount": { "type": "integer" },
+        "unitLabel": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "active": { "type": "boolean" },
+        "sellerId": { "type": "string" },
+        "sellerName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name", "category", "description", "brandModel", "priceCentavos",
+        "stockCount", "unitLabel", "imageBase64", "active", "sellerId",
+        "sellerName", "createdAt", "updatedAt"
+      ]
+    },
+    "ProductOrder": {
+      "title": "ProductOrder",
+      "description": "Customer marketplace product purchase order.",
+      "type": "object",
+      "properties": {
+        "orderCode": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "deliveryAddress": { "type": "string" },
+        "cityArea": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "productCategory": { "type": "string" },
+        "unitPriceCentavos": { "type": "integer" },
+        "quantity": { "type": "integer" },
+        "distanceKm": { "type": "integer" },
+        "deliveryFeeCentavos": { "type": "integer" },
+        "discountCentavos": { "type": "integer" },
+        "discountReason": { "type": "string" },
+        "totalCentavos": { "type": "integer" },
+        "paymentMethod": { "type": "string" },
+        "paymentReference": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "CONFIRMED", "SHIPPED", "NEAR_LOCATION", "ARRIVED", "DELIVERED", "CANCELLED"] },
+        "notes": { "type": "string" },
+        "assignedTechnicianId": { "type": "string" },
+        "assignedTechnicianName": { "type": "string" },
+        "assignedByManagerId": { "type": "string" },
+        "deliveryNotes": { "type": "string" },
+        "deliveryStageUpdatedAt": { "type": "string", "format": "date-time" },
+        "deliveredAt": { "type": "string", "format": "date-time" },
+        "hasTechReview": { "type": "boolean" },
+        "techRating": { "type": "integer" },
+        "techReviewComment": { "type": "string" },
+        "referredByCode": { "type": "string" },
+        "referredByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderCode", "customerId", "customerName", "contactPhone", "deliveryAddress",
+        "cityArea", "productId", "productName", "productCategory", "unitPriceCentavos",
+        "quantity", "totalCentavos", "paymentMethod", "paymentReference", "status",
+        "notes", "createdAt", "updatedAt"
+      ]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Operational repair department managed by managers and staffed by assigned technicians.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "serviceCategories": { "type": "array" },
+        "managerEmails": { "type": "array" },
+        "managerNames": { "type": "object" },
+        "maxManagers": { "type": "integer" },
+        "technicianIds": { "type": "array" },
+        "technicianNames": { "type": "object" },
+        "maxTechnicians": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name", "description", "serviceCategories", "managerEmails",
+        "managerNames", "maxManagers", "active", "updatedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "AffiliateProfile": {
+      "title": "AffiliateProfile",
+      "description": "Unique shareable affiliate code registry mapping code to owner.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "ownerRole": { "type": "string", "enum": ["CUSTOMER", "TECHNICIAN", "MANAGER", "CO_ADMIN", "ADMIN"] },
+        "clickCount": { "type": "integer" },
+        "signInCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "ownerUid", "ownerName", "ownerRole", "createdAt", "updatedAt"]
+    },
+    "AffiliateReferral": {
+      "title": "AffiliateReferral",
+      "description": "Tracked affiliate referral earning commission for app downloads, product orders, or repair bookings.",
+      "type": "object",
+      "properties": {
+        "referrerUid": { "type": "string" },
+        "referrerCode": { "type": "string" },
+        "referrerName": { "type": "string" },
+        "referrerRole": { "type": "string", "enum": ["CUSTOMER", "TECHNICIAN", "MANAGER", "CO_ADMIN", "ADMIN"] },
+        "referredUid": { "type": "string" },
+        "referredName": { "type": "string" },
+        "referralType": { "type": "string", "enum": ["APP_DOWNLOAD", "PRODUCT_ORDER", "REPAIR_JOB"] },
+        "relatedEntityId": { "type": "string" },
+        "relatedCode": { "type": "string" },
+        "transactionAmountCentavos": { "type": "integer" },
+        "commissionPercent": { "type": "integer" },
+        "commissionCentavos": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "PAID"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "referrerUid", "referrerCode", "referrerName", "referrerRole",
+        "referredUid", "referredName", "referralType", "relatedEntityId", "relatedCode",
+        "transactionAmountCentavos", "commissionPercent", "commissionCentavos", "status",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "AffiliatePayoutRequest": {
+      "title": "AffiliatePayoutRequest",
+      "description": "Affiliate commission payout request acted upon by Managers or Admins.",
+      "type": "object",
+      "properties": {
+        "affiliateUid": { "type": "string" },
+        "affiliateCode": { "type": "string" },
+        "affiliateName": { "type": "string" },
+        "affiliateRole": { "type": "string", "enum": ["CUSTOMER", "TECHNICIAN", "MANAGER", "CO_ADMIN", "ADMIN"] },
+        "amountCentavos": { "type": "integer" },
+        "method": { "type": "string" },
+        "accountDetails": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "PAID", "REJECTED"] },
+        "payoutReference": { "type": "string" },
+        "managerNotes": { "type": "string" },
+        "processedBy": { "type": "string" },
+        "referralIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "affiliateUid", "affiliateCode", "affiliateName", "affiliateRole",
+        "amountCentavos", "method", "accountDetails", "status",
+        "payoutReference", "managerNotes", "processedBy", "referralIds",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "UserFcmToken": {
+      "title": "UserFcmToken",
+      "description": "Firebase Cloud Messaging device registration token for Android and Web clients.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "token": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID", "WEB"] },
+        "role": { "type": "string", "enum": ["CUSTOMER", "TECHNICIAN", "MANAGER", "CO_ADMIN", "ADMIN"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "token", "platform", "role", "updatedAt"]
+    },
+    "PushOutboxEvent": {
+      "title": "PushOutboxEvent",
+      "description": "Queued FCM push notification payload for repair status milestones and job assignments.",
+      "type": "object",
+      "properties": {
+        "targetUid": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "eventType": { "type": "string" },
+        "relatedId": { "type": "string" },
+        "status": { "type": "string", "enum": ["QUEUED", "SENT", "FAILED"] },
+        "channel": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetUid", "senderUid", "title", "body", "eventType", "relatedId", "status", "channel", "createdAt"]
+    },
+    "MarketplaceBanner": {
+      "title": "MarketplaceBanner",
+      "description": "Clickable promotional banner displayed inside the product marketplace and managed by Managers or Admins.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "badgeText": { "type": "string" },
+        "linkUrl": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "active", "sortOrder", "updatedBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role records."
+    },
+    "/platform_settings/{configId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global WiFast commission and payment configuration."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Customer, Technician, and Admin user profiles."
+    },
+    "/technicians/{techId}": {
+      "schema": { "$ref": "#/entities/TechnicianProfile" },
+      "description": "Public technician profiles and approval statuses."
+    },
+    "/technicians/{techId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/TechnicianVerification" },
+      "description": "Private technician PII and ID verification."
+    },
+    "/repair_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/RepairJob" },
+      "description": "Repair marketplace jobs and workflow states."
+    },
+    "/repair_jobs/{jobId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/JobContact" },
+      "description": "Private job contact details unlocked on assignment."
+    },
+    "/repair_jobs/{jobId}/quotations/{quotationId}": {
+      "schema": { "$ref": "#/entities/Quotation" },
+      "description": "Immutable quotation history per repair job."
+    },
+    "/repair_jobs/{jobId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Job-specific customer and technician messages."
+    },
+    "/repair_jobs/{jobId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/RepairPhoto" },
+      "description": "Job-specific repair stage documentation photos."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Customer payment records and admin verification status."
+    },
+    "/commission_ledger/{jobId}": {
+      "schema": { "$ref": "#/entities/CommissionEntry" },
+      "description": "Per-job WiFast commission and technician earnings ledger."
+    },
+    "/payout_requests/{payoutId}": {
+      "schema": { "$ref": "#/entities/PayoutRequest" },
+      "description": "Technician payout requests and disbursement records."
+    },
+    "/reviews/{jobId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Customer ratings and reviews per completed repair job."
+    },
+    "/disputes/{disputeId}": {
+      "schema": { "$ref": "#/entities/Dispute" },
+      "description": "Dispute tickets resolved by administrators."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "In-app notifications per recipient."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit log for financial and administrative actions."
+    },
+    "/managers/{managerId}": {
+      "schema": { "$ref": "#/entities/ManagerRecord" },
+      "description": "Manager accounts provisioned by administrators."
+    },
+    "/repair_categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/RepairCategory" },
+      "description": "Repair categories and other services managed by administrators."
+    },
+    "/co_admins/{coAdminId}": {
+      "schema": { "$ref": "#/entities/CoAdminRecord" },
+      "description": "Co-Administrator accounts managed by the primary administrator."
+    },
+    "/conversations/{convId}": {
+      "schema": { "$ref": "#/entities/DirectConversation" },
+      "description": "Direct and support messaging threads across customers, technicians, managers, and admins."
+    },
+    "/conversations/{convId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Messages inside a direct or support conversation."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/ProductItem" },
+      "description": "Product marketplace catalog items."
+    },
+    "/marketplace_banners/{bannerId}": {
+      "schema": { "$ref": "#/entities/MarketplaceBanner" },
+      "description": "Clickable promotional banners for the marketplace."
+    },
+    "/product_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/ProductOrder" },
+      "description": "Customer product orders placed in the marketplace."
+    },
+    "/departments/{deptId}": {
+      "schema": { "$ref": "#/entities/Department" },
+      "description": "Editable operational departments with assigned managers and technicians."
+    },
+    "/affiliate_profiles/{code}": {
+      "schema": { "$ref": "#/entities/AffiliateProfile" },
+      "description": "Publicly resolvable affiliate code registry for signed-in users."
+    },
+    "/affiliate_referrals/{referralId}": {
+      "schema": { "$ref": "#/entities/AffiliateReferral" },
+      "description": "Tracked affiliate referral commissions and payout statuses."
+    },
+    "/affiliate_payout_requests/{payoutId}": {
+      "schema": { "$ref": "#/entities/AffiliatePayoutRequest" },
+      "description": "Affiliate payout requests processed by managers and admins."
+    },
+    "/user_fcm_tokens/{uid}": {
+      "schema": { "$ref": "#/entities/UserFcmToken" },
+      "description": "User FCM push tokens for Android and Web."
+    },
+    "/push_outbox/{pushId}": {
+      "schema": { "$ref": "#/entities/PushOutboxEvent" },
+      "description": "Queued FCM push notification payloads."
+    },
+    "/partner_departments/{deptId}": {
+      "schema": { "type": "object" },
+      "description": "Dedicated PisoWiFi Partner departments scoping which managers manage specific partners."
+    },
+    "/pisowifi_partners/{partnerId}": {
+      "schema": { "type": "object" },
+      "description": "Authorized PisoWiFi business partner profiles, sales shares, liabilities, tiers, and agreements."
+    },
+    "/partner_sales_logs/{logId}": {
+      "schema": { "type": "object" },
+      "description": "PisoWiFi partner sales, service fee, liability, and uptime logs."
+    },
+    "/partner_payouts/{payoutId}": {
+      "schema": { "type": "object" },
+      "description": "PisoWiFi partner payout history (manual & automated milestone payouts)."
+    },
+    "/partner_documents/{docId}": {
+      "schema": { "type": "object" },
+      "description": "Partner compliance certificates, business permits, and signed legal agreements."
+    },
+    "/recurring_repairs/{recId}": {
+      "schema": { "type": "object" },
+      "description": "Monthly and quarterly recurring maintenance schedules for PisoWiFi partners."
+    },
+    "/branches/{branchId}": {
+      "schema": { "type": "object" },
+      "description": "Active WiFast service and delivery branches determining area availability."
+    },
+    "/stage_surveys/{surveyId}": {
+      "schema": { "type": "object" },
+      "description": "Customer satisfaction surveys specifically for Quality Check and Pickup stages."
+    }
+  }
+}

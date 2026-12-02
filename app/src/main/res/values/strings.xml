@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">WiFast Repair Hub</string>
+    <string name="app_subtitle">Repair Services. Trusted Technicians. Reliable Solutions.</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_out">Sign out</string>
+    <string name="role_customer">Customer</string>
+    <string name="role_technician">Technician</string>
+    <string name="role_manager">Manager</string>
+    <string name="role_admin">Administrator</string>
+</resources>

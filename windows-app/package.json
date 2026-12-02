@@ -1,0 +1,63 @@
+{
+  "name": "wifast-repair-hub-windows",
+  "version": "1.0.0",
+  "description": "WiFast Repair Hub for Windows Desktop — Cross-platform customer and repair hub synced with Android & Firebase.",
+  "main": "main.js",
+  "scripts": {
+    "prestart": "node scripts/ensure-electron.js",
+    "start": "electron .",
+    "repair:electron": "node scripts/ensure-electron.js",
+    "build:win": "electron-builder --win",
+    "test": "node --test test/app.test.mjs"
+  },
+  "keywords": [
+    "wifast",
+    "windows",
+    "electron",
+    "firebase",
+    "pisowifi",
+    "repair"
+  ],
+  "author": "WiFast Repair Hub",
+  "license": "UNLICENSED",
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.aistudio.wifastrepair.windows",
+    "productName": "WiFast Repair Hub",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "assets/**/*",
+      "renderer/**/*",
+      "Launch-WiFast-Windows.bat",
+      "package.json"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "WiFast Repair Hub",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico"
+    }
+  }
+}
