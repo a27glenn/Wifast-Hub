@@ -67,7 +67,7 @@ export const ADMIN_TABS = [
   { id: "adm-reports", icon: "📑", title: "Reports & CSV Exports", subtitle: "Period summaries and downloadable CSV financial reports." },
   { id: "adm-disputes", icon: "⚖️", title: "Disputes & Audit Logs", subtitle: "Resolve flagged jobs and inspect platform security audit trails." },
   { id: "adm-managers", icon: "🧑‍💼", title: "Managers, Collectors & Co-Admins", subtitle: "Approve manager & partner collector hires, suspend accounts, and manage co-admins." },
-  { id: "adm-categories", icon: "🏷️", title: "Service Categories", subtitle: "Manage repair and technical service categories across Android, Windows & Web." },
+  { id: "adm-categories", icon: "🏷️", title: "Service Categories", subtitle: "Manage repair and technical service categories across Android & Web." },
   { id: "adm-depts", icon: "🏢", title: "Departments", subtitle: "Admin & Co-Admin only: create departments, area routing, managers, and technicians." },
   { id: "adm-branches", icon: "📍", title: "Branches & Area Coverage", subtitle: "Admin & Co-Admin only: configure branches, covered cities/areas, and Partner Managers." },
   { id: "adm-partners", icon: "📡", title: "PisoWiFi Partner Segregation", subtitle: "Create partner departments and segregate PisoWiFi partners to Partner Managers & Branches." },
@@ -106,7 +106,6 @@ export function renderRealtimeVisitorsMonitorHtml(
     ["ALL_LIVE", `All (${summary.liveTotal})`],
     ["WEB", `Web (${summary.webCount})`],
     ["ANDROID", `Android (${summary.androidCount})`],
-    ["WINDOWS", `Windows (${summary.windowsCount})`],
     ["GUESTS", `Guests (${summary.guestCount})`]
   ];
 
@@ -120,7 +119,6 @@ export function renderRealtimeVisitorsMonitorHtml(
             (${escapeHtml(summary.onlineCount)} active, ${escapeHtml(summary.idleCount)} idle)
             • Web ${escapeHtml(summary.webCount)}
             • Android ${escapeHtml(summary.androidCount)}
-            • Windows ${escapeHtml(summary.windowsCount)}
           </div>
         </div>
         ${
@@ -170,7 +168,7 @@ export function renderRealtimeVisitorsMonitorHtml(
       <div class="mt-12" style="max-height:360px;overflow-y:auto;">
         ${
           filtered.length === 0
-            ? `<p class="muted small">No visitor sessions match this filter yet. Live storefront guests, Android users, and Windows clients appear here automatically.</p>`
+            ? `<p class="muted small">No visitor sessions match this filter yet. Live storefront guests, Android users, and Web clients appear here automatically.</p>`
             : filtered
                 .slice(0, 40)
                 .map((session) => {
@@ -178,7 +176,7 @@ export function renderRealtimeVisitorsMonitorHtml(
                   const statePill =
                     eff === "ONLINE" ? "pill-success" : eff === "IDLE" ? "pill-warning" : "pill-neutral";
                   const platUpper = String(session.platform || "WEB").toUpperCase();
-                  const platIcon = platUpper === "ANDROID" ? "📱" : platUpper === "WINDOWS" ? "💻" : "🌐";
+                  const platIcon = platUpper === "ANDROID" ? "📱" : "🌐";
                   const surfaceText = formatVisitorSurfaceLabel(session.surface, session.activeTab);
                   const lastSeenText = formatRelativeLastSeen(session.lastSeenAtMillis, nowMs);
                   return `
@@ -475,7 +473,7 @@ function renderAdminFinanceTab(panel, ctx) {
       ${(() => {
         const beep = normalizeBeepConfig(cfg);
         return `
-      <h3 class="mt-16">🔊 Notification Beep Sound Settings (Web, Windows &amp; Android)</h3>
+      <h3 class="mt-16">🔊 Notification Beep Sound Settings (Web &amp; Android)</h3>
       <label class="mt-8" style="flex-direction:row;align-items:center;gap:8px;">
         <input id="asBeepEnabled" type="checkbox" style="width:auto;" ${beep.enabled ? "checked" : ""} />
         Enable audio beep on real-time notifications

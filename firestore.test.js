@@ -4524,7 +4524,7 @@ test("Visitor sessions track unauthenticated Web guests and authenticated users 
   await assertFails(anonDb.collection("visitor_sessions").get());
   await assertFails(anonDb.collection("visitor_sessions").doc(guestSessionId).delete());
 
-  // 2. Customer can claim their empty-UID Web guest session on sign-in and create Android/Windows sessions
+  // 2. Customer can claim their empty-UID Web guest session on sign-in and create Android/Web sessions
   await assertSucceeds(
     custDb.collection("visitor_sessions").doc(guestSessionId).update({
       visitorUid: CUSTOMER_UID,
@@ -4557,7 +4557,22 @@ test("Visitor sessions track unauthenticated Web guests and authenticated users 
     })
   );
 
-  // Customer cannot impersonate ADMIN/MANAGER role, read other user's session, or list all visitor sessions
+  // Customer cannot impersonate ADMIN/MANAGER role, create deprecated WINDOWS platform sessions, read other user's session, or list all visitor sessions
+  await assertFails(
+    custDb.collection("visitor_sessions").doc(`win_${CUSTOMER_UID}_bad`).set({
+      sessionId: `win_${CUSTOMER_UID}_bad`,
+      visitorUid: CUSTOMER_UID,
+      visitorName: "Maria Santos",
+      visitorRole: "CUSTOMER",
+      platform: "WINDOWS",
+      surface: "CUSTOMER_WORKSPACE",
+      status: "ONLINE",
+      startedAtMillis: startedAt,
+      lastSeenAtMillis: startedAt,
+      createdAt: past(5000),
+      updatedAt: past(5000),
+    })
+  );
   await assertFails(
     custDb.collection("visitor_sessions").doc(`and_${CUSTOMER_UID}_bad`).set({
       sessionId: `and_${CUSTOMER_UID}_bad`,

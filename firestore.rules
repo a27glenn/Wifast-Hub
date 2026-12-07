@@ -816,7 +816,7 @@ service cloud.firestore {
              data.visitorUid is string && data.visitorUid.size() <= 128 &&
              data.visitorName is string && data.visitorName.size() >= 1 && data.visitorName.size() <= 80 &&
              data.visitorRole in ['GUEST', 'CUSTOMER', 'TECHNICIAN', 'MANAGER', 'PARTNER_COLLECTOR', 'CO_ADMIN', 'ADMIN'] &&
-             data.platform in ['ANDROID', 'WEB', 'WINDOWS'] &&
+             data.platform in ['ANDROID', 'WEB'] &&
              data.surface is string && data.surface.size() >= 1 && data.surface.size() <= 60 &&
              (!('activeTab' in data) || (data.activeTab is string && data.activeTab.size() <= 80)) &&
              (!('cityArea' in data) || (data.cityArea is string && data.cityArea.size() <= 80)) &&

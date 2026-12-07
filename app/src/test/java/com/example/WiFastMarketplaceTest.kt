@@ -2250,7 +2250,7 @@ class WiFastMarketplaceTest {
                 sessionId = "vis_off_1",
                 visitorName = "Disconnected User",
                 visitorRole = "CUSTOMER",
-                platform = "WINDOWS",
+                platform = "WEB",
                 surface = "CUSTOMER_WORKSPACE",
                 status = "OFFLINE",
                 lastSeenAtMillis = fixedNow - 400_000L

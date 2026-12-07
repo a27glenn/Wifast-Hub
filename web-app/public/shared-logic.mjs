@@ -325,9 +325,9 @@ export const FAQ_ITEMS = [
   {
     id: "cross_platform_sync",
     topic: "Accounts & Safety",
-    question: "Can I sign in with the same account on Android, Windows, and Web?",
+    question: "Can I sign in with the same account on Android and Web?",
     answer:
-      "Yes! Sign in with Google using the exact same Google account on Android, Windows, and Web. All repair bookings, quotations, invoices, marketplace orders, alerts, and affiliate commissions sync in real time."
+      "Yes! Sign in with Google using the exact same Google account on Android and Web. All repair bookings, quotations, invoices, marketplace orders, alerts, and affiliate commissions sync in real time."
   },
   {
     id: "booking_cost_estimator",
@@ -2545,7 +2545,6 @@ export function summarizeVisitorSessions(sessions = [], nowMillis = Date.now()) 
   let offlineCount = 0;
   let webCount = 0;
   let androidCount = 0;
-  let windowsCount = 0;
   let guestCount = 0;
   let customerCount = 0;
   let techCount = 0;
@@ -2566,7 +2565,6 @@ export function summarizeVisitorSessions(sessions = [], nowMillis = Date.now()) 
     const plat = String(s.platform || "").trim().toUpperCase();
     if (plat === "WEB") webCount += 1;
     else if (plat === "ANDROID") androidCount += 1;
-    else if (plat === "WINDOWS") windowsCount += 1;
 
     const role = String(s.visitorRole || "").trim().toUpperCase();
     if (role === "GUEST") guestCount += 1;
@@ -2591,7 +2589,6 @@ export function summarizeVisitorSessions(sessions = [], nowMillis = Date.now()) 
     offlineCount,
     webCount,
     androidCount,
-    windowsCount,
     guestCount,
     customerCount,
     techCount,
@@ -2615,7 +2612,7 @@ export function filterVisitorSessions(
       if (!includeOffline && state === "OFFLINE") return false;
       const plat = String(s.platform || "").trim().toUpperCase();
       const role = String(s.visitorRole || "").trim().toUpperCase();
-      if (normFilter === "WEB" || normFilter === "ANDROID" || normFilter === "WINDOWS") {
+      if (normFilter === "WEB" || normFilter === "ANDROID") {
         return plat === normFilter;
       }
       if (normFilter === "GUESTS") return role === "GUEST";

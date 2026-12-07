@@ -616,14 +616,14 @@
     },
     "VisitorSession": {
       "title": "VisitorSession",
-      "description": "Real-time visitor presence heartbeat session across Web, Android, and Windows Desktop for Admin dashboard monitoring.",
+      "description": "Real-time visitor presence heartbeat session across Web and Android for Admin dashboard monitoring.",
       "type": "object",
       "properties": {
         "sessionId": { "type": "string" },
         "visitorUid": { "type": "string" },
         "visitorName": { "type": "string" },
         "visitorRole": { "type": "string", "enum": ["GUEST", "CUSTOMER", "TECHNICIAN", "MANAGER", "PARTNER_COLLECTOR", "CO_ADMIN", "ADMIN"] },
-        "platform": { "type": "string", "enum": ["ANDROID", "WEB", "WINDOWS"] },
+        "platform": { "type": "string", "enum": ["ANDROID", "WEB"] },
         "surface": { "type": "string" },
         "activeTab": { "type": "string" },
         "cityArea": { "type": "string" },

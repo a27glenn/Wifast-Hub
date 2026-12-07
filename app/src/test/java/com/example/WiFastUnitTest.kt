@@ -1278,11 +1278,11 @@ class WiFastUnitTest {
                 lastSeenAtMillis = now - (com.example.model.VisitorMonitorHelper.ONLINE_WINDOW_MILLIS + 10_000L)
             ),
             com.example.model.VisitorSession(
-                id = "win_mgr_1",
-                sessionId = "win_mgr_1",
+                id = "web_mgr_1",
+                sessionId = "web_mgr_1",
                 visitorName = "Ops Manager",
                 visitorRole = "MANAGER",
-                platform = "WINDOWS",
+                platform = "WEB",
                 surface = "MANAGER_WORKSPACE",
                 activeTab = "mgr-overview",
                 status = "IDLE",
@@ -1321,16 +1321,15 @@ class WiFastUnitTest {
         assertEquals(1, summary.onlineCount)
         assertEquals(2, summary.idleCount)
         assertEquals(2, summary.offlineCount)
-        assertEquals(1, summary.webCount)
+        assertEquals(2, summary.webCount)
         assertEquals(1, summary.androidCount)
-        assertEquals(1, summary.windowsCount)
         assertEquals(1, summary.guestCount)
         assertEquals(1, summary.customerCount)
         assertEquals(1, summary.managerCount)
         assertTrue(summary.topSurfaces.isNotEmpty())
 
         assertEquals(
-            listOf("web_guest_1", "win_mgr_1", "and_cust_1"),
+            listOf("web_guest_1", "web_mgr_1", "and_cust_1"),
             com.example.model.VisitorMonitorHelper.filterSessions(sessions, "ALL_LIVE", includeOffline = false, nowMillis = now).map { it.id }
         )
         assertEquals(

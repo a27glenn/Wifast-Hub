@@ -1,7 +1,7 @@
 {
   "name": "WiFast Repair Hub",
   "short_name": "WiFast Web",
-  "description": "Cross-platform repair booking, parts marketplace, live tracking, and affiliate hub synced across Android, Windows, and Web.",
+  "description": "Cross-platform repair booking, parts marketplace, live tracking, and affiliate hub synced across Android and Web.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#071124",

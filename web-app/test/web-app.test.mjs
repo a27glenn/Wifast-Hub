@@ -196,7 +196,7 @@ test("Shared catalog and pricing parity holds for Web App", () => {
   assert.equal(computeNewRatingAverage(4.5, 2, 3).ratingAvg, 4);
 });
 
-test("UI helpers, repair badge pills, beep settings, and online courier sorting match Windows parity", () => {
+test("UI helpers, repair badge pills, beep settings, and online courier sorting match Android parity", () => {
   assert.equal(escapeHtml(`<b>"hi"</b>`), "&lt;b&gt;&quot;hi&quot;&lt;/b&gt;");
   assert.equal(statusPillClass("COMPLETED"), "pill-success");
   assert.ok(HISTORY_JOB_STATUSES.has("COMPLETED"));
@@ -1099,7 +1099,7 @@ test("Admin/Co-Admin-only Departments & Area Coverage, Operations isolation, Par
   assert.ok(firebaseSvc.includes("export async function adminSegregatePisoWifiPartner("));
 });
 
-test("Realtime Visitors Monitoring summarizes live/idle/offline sessions across Web/Android/Windows and Admin UI renders", () => {
+test("Realtime Visitors Monitoring summarizes live/idle/offline sessions across Web/Android and Admin UI renders", () => {
   const now = 1_800_000_000_000;
   const sessions = [
     {
@@ -1123,10 +1123,10 @@ test("Realtime Visitors Monitoring summarizes live/idle/offline sessions across 
       lastSeenAtMillis: now - (VISITOR_ONLINE_WINDOW_MILLIS + 15_000) // > 90s -> IDLE
     },
     {
-      id: "win_tech_1",
+      id: "web_tech_1",
       visitorName: "Juan Tech",
       visitorRole: "TECHNICIAN",
-      platform: "WINDOWS",
+      platform: "WEB",
       surface: "TECHNICIAN_WORKSPACE",
       activeTab: "tech-jobs",
       status: "IDLE",
@@ -1163,9 +1163,8 @@ test("Realtime Visitors Monitoring summarizes live/idle/offline sessions across 
   assert.equal(summary.onlineCount, 1);
   assert.equal(summary.idleCount, 2);
   assert.equal(summary.offlineCount, 2);
-  assert.equal(summary.webCount, 1);
+  assert.equal(summary.webCount, 2);
   assert.equal(summary.androidCount, 1);
-  assert.equal(summary.windowsCount, 1);
   assert.equal(summary.guestCount, 1);
   assert.equal(summary.customerCount, 1);
   assert.equal(summary.techCount, 1);
@@ -1173,7 +1172,7 @@ test("Realtime Visitors Monitoring summarizes live/idle/offline sessions across 
 
   assert.deepEqual(
     filterVisitorSessions(sessions, { filter: "ALL_LIVE", includeOffline: false, nowMillis: now }).map((s) => s.id),
-    ["web_guest_1", "win_tech_1", "and_cust_1"]
+    ["web_guest_1", "web_tech_1", "and_cust_1"]
   );
   assert.deepEqual(
     filterVisitorSessions(sessions, { filter: "GUESTS", includeOffline: true, nowMillis: now }).map((s) => s.id),

@@ -55,6 +55,6 @@
     <text x="0" y="76" fill="#F8FAFC" font-family="Segoe UI, system-ui, sans-serif" font-size="34" font-weight="800">WiFast Network Philippines</text>
     <text x="0" y="108" fill="#CBD5E1" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="500">PisoWiFi • Tubig Machine • Aircon • Computer &amp; Parts Delivery</text>
     <rect x="0" y="132" width="160" height="6" rx="3" fill="url(#accentGrad)"/>
-    <text x="0" y="166" fill="#93C5FD" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="600">Web • Windows • Android Unified Workspace</text>
+    <text x="0" y="166" fill="#93C5FD" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="600">Web • Android Unified Workspace</text>
   </g>
 </svg>

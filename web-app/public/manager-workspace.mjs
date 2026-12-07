@@ -1759,7 +1759,7 @@ export function renderManagerAnalyticsTab(panel, ctx) {
         <label>Affiliate Flat Bonus (₱) <input id="msAffFlat" type="number" step="0.01" min="0" value="${(Number(cfg.affiliateFlatCommissionCentavos ?? 5000) / 100).toFixed(2)}" /></label>
       </div>
 
-      <h3 class="mt-16">🔊 Notification Beep Sound Settings (Web, Windows &amp; Android)</h3>
+      <h3 class="mt-16">🔊 Notification Beep Sound Settings (Web &amp; Android)</h3>
       <label class="mt-8" style="flex-direction:row;align-items:center;gap:8px;">
         <input id="msBeepEnabled" type="checkbox" style="width:auto;" ${beep.enabled ? "checked" : ""} />
         Play real-time audio beep on incoming alerts &amp; dispatch notifications

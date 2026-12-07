@@ -139,7 +139,7 @@ const STORAGE_INBOUND_REF_KEY = "wifast_inbound_ref";
 const STORAGE_KB_RECENT_KEY = "wifast_kb_recent_searches";
 
 const CUSTOMER_TABS = [
-  { id: "repairs", icon: "🔧", labelKey: "navRepairs", titleKey: "navRepairsTitle", subtitleKey: "navRepairsSub", label: "My Repairs & Tracker", title: "My Repairs & Live Tracker", subtitle: "Synced in real time with WiFast Android, Windows & Web.", badgeId: "badgeActiveRepairs" },
+  { id: "repairs", icon: "🔧", labelKey: "navRepairs", titleKey: "navRepairsTitle", subtitleKey: "navRepairsSub", label: "My Repairs & Tracker", title: "My Repairs & Live Tracker", subtitle: "Synced in real time with WiFast Android & Web.", badgeId: "badgeActiveRepairs" },
   { id: "new-request", icon: "➕", labelKey: "navNewRequest", titleKey: "navNewRequestTitle", subtitleKey: "navNewRequestSub", label: "New Repair Request", title: "New Repair Request", subtitle: "Book a verified WiFast technician with Diagnostic Quiz, QR scan & AI Auto-Schedule." },
   { id: "estimator", icon: "🧮", labelKey: "navEstimator", titleKey: "navEstimatorTitle", subtitleKey: "navEstimatorSub", label: "Cost Estimator", title: "Service Cost Estimator", subtitle: "Transparent PH standard labor, parts, and travel estimates before booking." },
   { id: "shop", icon: "🛒", labelKey: "navShop", titleKey: "navShopTitle", subtitleKey: "navShopSub", label: "Parts & Tech Shop", title: "Parts & Tech Shop", subtitle: "Order PisoWiFi kits, coinslots, routers, and track live technician delivery.", badgeId: "badgeOrders" },
@@ -1207,7 +1207,7 @@ function updateSidebarAndBadges() {
       dom.roleContextBanner.innerHTML = `
         <div class="banner" style="margin-bottom:14px;">
           <div class="row-between">
-            <span>Signed in as <strong>${escapeHtml(mode)}</strong> (${escapeHtml(name)}). Synced across Web, Windows &amp; Android.</span>
+            <span>Signed in as <strong>${escapeHtml(mode)}</strong> (${escapeHtml(name)}). Synced across Web &amp; Android.</span>
             <button id="switchToCustomerQuickBtn" class="btn btn-outline btn-sm" type="button">Switch Role</button>
           </div>
         </div>`;
@@ -1339,7 +1339,7 @@ function renderRepairsTab() {
         list.length === 0
           ? `<div class="card">
               <h3>No ${state.repairsFilter === "ACTIVE" ? "active" : "completed or cancelled"} repair jobs yet</h3>
-              <p class="muted small">Repair requests created on Android, Windows, or Web appear here automatically.</p>
+              <p class="muted small">Repair requests created on Android or Web appear here automatically.</p>
               <button class="btn btn-primary mt-8" id="emptyBookRepairBtn" type="button">${escapeHtml(t("bookRepairAction"))}</button>
             </div>`
           : list
@@ -3102,7 +3102,7 @@ function renderProfileTab() {
         <div class="row-between card-inset mt-12">
           <div>
             <strong>Profile Photo</strong>
-            <div class="muted small">Synced as compressed avatar across Web, Windows &amp; Android.</div>
+            <div class="muted small">Synced as compressed avatar across Web &amp; Android.</div>
           </div>
           <label class="btn btn-outline btn-sm" style="cursor:pointer;">
             Upload Photo
@@ -3182,7 +3182,7 @@ function renderProfileTab() {
         city: panel.querySelector("#profCity").value,
         address: panel.querySelector("#profAddress").value
       });
-      showToast("Profile updated across Web, Windows & Android!");
+      showToast("Profile updated across Web & Android!");
     } catch (err) {
       showToast(formatActionableErrorWithNextStep(err, "Profile Update"), true);
     } finally {
@@ -5689,8 +5689,8 @@ function renderPublicStorefront() {
     const activeCount = state.storefrontBranches.filter((b) => b.active !== false).length;
     dom.fsBranchCountNote.textContent =
       activeCount > 0
-        ? `${activeCount} active regional branch${activeCount === 1 ? "" : "es"} • Synced across Android, Windows & Web.`
-        : "Synced across Android, Windows Desktop & Web.";
+        ? `${activeCount} active regional branch${activeCount === 1 ? "" : "es"} • Synced across Android & Web.`
+        : "Synced across Android & Web.";
   }
 }
 

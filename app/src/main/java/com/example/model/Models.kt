@@ -1863,7 +1863,6 @@ object VisitorMonitorHelper {
         val offlineCount: Int = 0,
         val webCount: Int = 0,
         val androidCount: Int = 0,
-        val windowsCount: Int = 0,
         val guestCount: Int = 0,
         val customerCount: Int = 0,
         val techCount: Int = 0,
@@ -1894,7 +1893,6 @@ object VisitorMonitorHelper {
         var offlineCount = 0
         var webCount = 0
         var androidCount = 0
-        var windowsCount = 0
         var guestCount = 0
         var customerCount = 0
         var techCount = 0
@@ -1913,7 +1911,6 @@ object VisitorMonitorHelper {
             when (s.platform.uppercase()) {
                 "WEB" -> webCount++
                 "ANDROID" -> androidCount++
-                "WINDOWS" -> windowsCount++
             }
             when (s.visitorRole.uppercase()) {
                 "GUEST" -> guestCount++
@@ -1938,7 +1935,6 @@ object VisitorMonitorHelper {
             offlineCount = offlineCount,
             webCount = webCount,
             androidCount = androidCount,
-            windowsCount = windowsCount,
             guestCount = guestCount,
             customerCount = customerCount,
             techCount = techCount,
@@ -1960,7 +1956,7 @@ object VisitorMonitorHelper {
                 val state = effectiveState(s, nowMillis)
                 if (!includeOffline && state == "OFFLINE") return@filter false
                 when (normFilter) {
-                    "WEB", "ANDROID", "WINDOWS" -> s.platform.equals(normFilter, ignoreCase = true)
+                    "WEB", "ANDROID" -> s.platform.equals(normFilter, ignoreCase = true)
                     "GUESTS" -> s.visitorRole.equals("GUEST", ignoreCase = true)
                     "SIGNED_IN" -> !s.visitorRole.equals("GUEST", ignoreCase = true)
                     else -> true

@@ -420,7 +420,7 @@ fun RealtimeVisitorsMonitorCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "${summary.liveTotal} live now (${summary.onlineCount} active, ${summary.idleCount} idle) • Web ${summary.webCount} • Android ${summary.androidCount} • Win ${summary.windowsCount}",
+                            text = "${summary.liveTotal} live now (${summary.onlineCount} active, ${summary.idleCount} idle) • Web ${summary.webCount} • Android ${summary.androidCount}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -513,7 +513,6 @@ fun RealtimeVisitorsMonitorCard(
                     "ALL_LIVE" to "All (${summary.liveTotal})",
                     "WEB" to "Web (${summary.webCount})",
                     "ANDROID" to "Android (${summary.androidCount})",
-                    "WINDOWS" to "Windows (${summary.windowsCount})",
                     "GUESTS" to "Guests (${summary.guestCount})"
                 )
                 filterChips.forEach { (key, label) ->
@@ -546,7 +545,7 @@ fun RealtimeVisitorsMonitorCard(
                         Icon(Icons.Filled.VisibilityOff, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("No matching live visitors right now", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Visitors browsing the Web storefront or signed into Android, Web, and Windows Desktop appear here automatically.",
+                            "Visitors browsing the Web storefront or signed into Android and Web appear here automatically.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
