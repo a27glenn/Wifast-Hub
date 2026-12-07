@@ -1343,6 +1343,69 @@ class WiFastUnitTest {
         assertEquals("Just now", com.example.model.VisitorMonitorHelper.formatRelativeLastSeen(now - 5_000L, now))
         assertEquals("3m ago", com.example.model.VisitorMonitorHelper.formatRelativeLastSeen(now - 180_000L, now))
     }
+
+    @Test
+    fun `web qr encoder matrix for android download url decodes with zxing`() {
+        val rows = listOf(
+            "111111100101101000111001001111111",
+            "100000100110000110101010101000001",
+            "101110101001001100001110001011101",
+            "101110101000100001000011101011101",
+            "101110101100111111111111001011101",
+            "100000101011100001001100101000001",
+            "111111101010101010101010101111111",
+            "000000001001101010101110000000000",
+            "101111100010010011010010101111100",
+            "111011011011011001011101001101111",
+            "001011110111111111001010011010100",
+            "000101001011010100100110001011101",
+            "110001100100101101010011110111010",
+            "001111000111110100110001001100111",
+            "100101111100110100000010011111010",
+            "001100010011000110101101011100100",
+            "101101101001010111100011110110001",
+            "000010000111110000111001101101111",
+            "110111110000111100000010100110100",
+            "110110000000001100101101010111101",
+            "001010101011000101010011110111010",
+            "100010001010101011011101111001001",
+            "101100110111111110001010110000010",
+            "100101000010110100000110111001111",
+            "100010111110000011100000111111001",
+            "000000001000100000011000100010111",
+            "111111100011010111101111101010100",
+            "100000101110110100110101100011100",
+            "101110101111001101000010111111001",
+            "101110101100100010111001110011111",
+            "101110101001110110101111101101000",
+            "100000100010011010111111000011100",
+            "111111101001101011110011100100010"
+        )
+        // Wait: render scaled RGB luminance source with 4-module quiet zone for QRCodeReader
+        val n = rows.size
+        val scale = 8
+        val quiet = 4
+        val total = (n + quiet * 2) * scale
+        val pixels = IntArray(total * total) { -0x1 }
+        for (r in 0 until n) {
+            val line = rows[r]
+            for (c in 0 until line.length) {
+                if (line[c] == '1') {
+                    val y0 = (r + quiet) * scale
+                    val x0 = (c + quiet) * scale
+                    for (dy in 0 until scale) {
+                        for (dx in 0 until scale) {
+                            pixels[(y0 + dy) * total + (x0 + dx)] = -0x1000000
+                        }
+                    }
+                }
+            }
+        }
+        val source = com.google.zxing.RGBLuminanceSource(total, total, pixels)
+        val bitmap = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
+        val decoded = com.google.zxing.qrcode.QRCodeReader().decode(bitmap)
+        assertEquals("https://gen-lang-client-0101998663.web.app/download-android", decoded.text)
+    }
 }
 
 

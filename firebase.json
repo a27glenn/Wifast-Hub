@@ -25,9 +25,51 @@
             "value": "no-cache"
           }
         ]
+      },
+      {
+        "source": "/download-android",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/vnd.android.package-archive"
+          },
+          {
+            "key": "Content-Disposition",
+            "value": "attachment; filename=\"WiFast-Repair-Hub.apk\""
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "**/*.apk",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/vnd.android.package-archive"
+          },
+          {
+            "key": "Content-Disposition",
+            "value": "attachment; filename=\"WiFast-Repair-Hub.apk\""
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
       }
     ],
     "rewrites": [
+      {
+        "source": "/download-android",
+        "destination": "/downloads/wifast-repair-hub.apk"
+      },
+      {
+        "source": "/download-android/",
+        "destination": "/downloads/wifast-repair-hub.apk"
+      },
       {
         "source": "**",
         "destination": "/index.html"

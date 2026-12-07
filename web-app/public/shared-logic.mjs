@@ -19,6 +19,7 @@ export {
   normalizeLanguageCode,
   translateUi
 } from "./i18n.mjs";
+import { encodeQrMatrix } from "./qr-encoder.mjs";
 
 export const REPAIR_CATEGORIES = [
   "New Installation",
@@ -1986,48 +1987,12 @@ export function exportPartnersCsv(partners = []) {
   return [header, ...rows].join("\n");
 }
 
-export function generateDeterministicQrMatrix(payload = "", size = 25) {
-  const text = String(payload || "WFP-MACHINE").trim() || "WFP-MACHINE";
-  const grid = Array.from({ length: size }, () => Array(size).fill(false));
-  const paintFinder = (r0, c0) => {
-    for (let r = 0; r < 7; r++) {
-      for (let c = 0; c < 7; c++) {
-        const border = r === 0 || r === 6 || c === 0 || c === 6;
-        const core = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        grid[r0 + r][c0 + c] = border || core;
-      }
-    }
-  };
-  paintFinder(0, 0);
-  paintFinder(0, size - 7);
-  paintFinder(size - 7, 0);
-  for (let i = 8; i < size - 8; i++) {
-    grid[6][i] = i % 2 === 0;
-    grid[i][6] = i % 2 === 0;
-  }
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 16777619) >>> 0;
-  }
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      const inTopLeft = r < 8 && c < 8;
-      const inTopRight = r < 8 && c >= size - 8;
-      const inBottomLeft = r >= size - 8 && c < 8;
-      const onTiming = r === 6 || c === 6;
-      if (inTopLeft || inTopRight || inBottomLeft || onTiming) continue;
-      const idx = r * size + c;
-      const ch = text.charCodeAt(idx % text.length);
-      const bit = ((hash >>> (idx % 24)) ^ ch ^ (r * 7 + c * 13)) & 1;
-      grid[r][c] = Boolean(bit);
-    }
-  }
-  return grid;
+export function generateDeterministicQrMatrix(payload = "") {
+  return encodeQrMatrix(payload);
 }
 
-export function renderQrSvg(payload = "", sizePx = 180) {
-  const matrix = generateDeterministicQrMatrix(payload, 25);
+export function renderQrSvg(payload = "", sizePx = 180, { ariaLabel = "" } = {}) {
+  const matrix = generateDeterministicQrMatrix(payload);
   const n = matrix.length;
   const cells = [];
   for (let r = 0; r < n; r++) {
@@ -2037,7 +2002,8 @@ export function renderQrSvg(payload = "", sizePx = 180) {
       }
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 ${n + 4} ${n + 4}" width="${sizePx}" height="${sizePx}" role="img" aria-label="QR Code for ${escapeQrAttr(payload)}"><rect x="-2" y="-2" width="${n + 4}" height="${n + 4}" fill="#ffffff" rx="2"/>${cells.join("")}</svg>`;
+  const safeAria = ariaLabel ? escapeQrAttr(ariaLabel) : `QR Code for ${escapeQrAttr(payload)}`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 ${n + 8} ${n + 8}" width="${sizePx}" height="${sizePx}" shape-rendering="crispEdges" role="img" aria-label="${safeAria}"><rect x="-4" y="-4" width="${n + 8}" height="${n + 8}" fill="#ffffff" rx="2"/>${cells.join("")}</svg>`;
 }
 
 function escapeQrAttr(s) {

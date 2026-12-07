@@ -714,11 +714,27 @@ async function triggerPwaInstall() {
   }
 }
 
+function triggerAndroidApkDownload(customApkUrl = "") {
+  const cleanCustom = String(customApkUrl || "").trim();
+  const downloadHref = cleanCustom || "/download-android";
+  const a = document.createElement("a");
+  a.href = downloadHref;
+  a.download = "WiFast-Repair-Hub.apk";
+  a.rel = "noopener";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  showToast("Downloading WiFast Android App (.apk)...");
+}
+
 function openAndroidDownloadModal() {
   closeModal();
   dom.modalBackdrop.classList.remove("hidden");
-  const apkUrl = state.platformSettings?.androidApkUrl || state.platformSettings?.appDownloadUrl || `${APP_INVITE_BASE_URL}/download-android`;
-  const hasDirectApk = Boolean(state.platformSettings?.androidApkUrl);
+  const customApkUrl = String(
+    state.platformSettings?.androidApkUrl || state.platformSettings?.appDownloadUrl || ""
+  ).trim();
+  const qrDownloadTarget = customApkUrl || `${APP_INVITE_BASE_URL}/download-android`;
   dom.modalDialog.innerHTML = `
     <div class="row-between">
       <h3>🤖 Download WiFast Android App</h3>
@@ -726,19 +742,18 @@ function openAndroidDownloadModal() {
     </div>
     <p class="small muted mt-8">Install WiFast Repair Hub on your Android phone for push repair alerts, live QR scanning, GPS pins &amp; real-time Firebase sync.</p>
     <div class="card-inset mt-12" style="text-align:center;">
-      ${renderQrSvg(apkUrl, 160)}
-      <div class="small muted mt-8">Scan with your Android camera or open link below</div>
-      <div class="mono small mt-8" style="word-break:break-all;">${escapeHtml(apkUrl)}</div>
+      ${renderQrSvg(qrDownloadTarget, 196, { ariaLabel: "WiFast Android App Download QR Code" })}
+      <div class="small muted mt-8">Scan this QR code with your Android phone camera or tap Download below.</div>
     </div>
-    <div class="row-gap mt-12">
-      <button id="fsAndroidOpenBtn" class="btn btn-emerald" type="button">${hasDirectApk ? "⬇ Download Android APK" : "📲 Open Android App Link"}</button>
-      <button id="fsAndroidCopyBtn" class="btn btn-outline" type="button">Copy Link</button>
-      <button id="fsAndroidPwaBtn" class="btn btn-primary" type="button">Install Web App Instead</button>
+    <div class="row-gap mt-12" style="justify-content:center;">
+      <button id="fsAndroidOpenBtn" class="btn btn-emerald" type="button">⬇ Download Android App</button>
+      <button id="fsAndroidPwaBtn" class="btn btn-primary" type="button">🌐 Install Web App</button>
     </div>
   `;
   dom.modalDialog.querySelector("#fsAndroidModalClose")?.addEventListener("click", closeModal);
-  dom.modalDialog.querySelector("#fsAndroidOpenBtn")?.addEventListener("click", () => openExternalUrl(apkUrl));
-  dom.modalDialog.querySelector("#fsAndroidCopyBtn")?.addEventListener("click", () => copyText(apkUrl, "Android app link copied!"));
+  dom.modalDialog.querySelector("#fsAndroidOpenBtn")?.addEventListener("click", () => {
+    triggerAndroidApkDownload(customApkUrl);
+  });
   dom.modalDialog.querySelector("#fsAndroidPwaBtn")?.addEventListener("click", () => triggerPwaInstall());
 }
 
@@ -3092,6 +3107,7 @@ function renderProfileTab() {
               ? `<span class="pill pill-success">🔔 Browser Alerts Active</span>`
               : ""
           }
+          <button id="profileDownloadAndroidBtn" class="btn btn-emerald btn-sm" type="button">🤖 Download Android App</button>
           <button id="profileInstallPwaBtn" class="btn btn-primary btn-sm" type="button">📲 Install Web App</button>
         </div>
         <div class="banner mt-12">Running on WiFast Web: install to your desktop or home screen from your browser's address bar menu for one-click access with full Firebase cloud sync.</div>
@@ -3146,6 +3162,9 @@ function renderProfileTab() {
   panel.querySelector("#profileRoleSwitchBtn")?.addEventListener("click", () => reopenRolePicker());
   panel.querySelector("#profileNotifPermBtn")?.addEventListener("click", () => {
     requestBrowserNotificationPermission();
+  });
+  panel.querySelector("#profileDownloadAndroidBtn")?.addEventListener("click", () => {
+    openAndroidDownloadModal();
   });
   panel.querySelector("#profileInstallPwaBtn")?.addEventListener("click", () => {
     triggerPwaInstall();
@@ -6117,6 +6136,9 @@ async function initApp() {
   dom.fsInstallWebBtn?.addEventListener("click", () => triggerPwaInstall());
   dom.fsGoSignInBtn?.addEventListener("click", () => showAuthScreen());
   dom.backToStoreBtn?.addEventListener("click", () => showPublicStorefrontScreen());
+  if (window.location.pathname.replace(/\/+$/, "") === "/download-android") {
+    openAndroidDownloadModal();
+  }
 
   renderPublicStorefront();
   startStorefrontCarousel();

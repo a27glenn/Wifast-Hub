@@ -72,6 +72,7 @@ import {
   parseDateInputToMillis,
   parsePesosToCentavos,
   recommendAutoSchedule,
+  generateDeterministicQrMatrix,
   renderQrSvg,
   resolveCollectorSaveStatus,
   resolveDepartmentAndBranchForRepair,
@@ -238,6 +239,7 @@ test("All Web App JS/MJS files pass syntax check and use relative browser module
 
   const browserScripts = [
     "i18n.mjs",
+    "qr-encoder.mjs",
     "shared-logic.mjs",
     "ui-helpers.mjs",
     "chart-renderer.mjs",
@@ -1195,6 +1197,78 @@ test("Realtime Visitors Monitoring summarizes live/idle/offline sessions across 
   assert.ok(admWs.includes("Realtime Visitors Monitor"));
   assert.ok(admWs.includes("admClearOfflineVisitorsBtn"));
   assert.ok(admWs.includes("Live Visitors Now"));
+});
+
+test("Android APK /download-android route serves APK cleanly, hides URL behind button & QR, and generates standard ISO-18004 QR codes", async () => {
+  const targetUrl = "https://gen-lang-client-0101998663.web.app/download-android";
+  const matrix = generateDeterministicQrMatrix(targetUrl);
+  const n = matrix.length;
+  // 59 UTF-8 bytes fits Version 4-M (33x33)
+  assert.equal(n, 33);
+  // Check top-left 7x7 finder corners and center, plus dark module at (n-8, 8)
+  assert.equal(matrix[0][0], true);
+  assert.equal(matrix[3][3], true);
+  assert.equal(matrix[1][1], false);
+  assert.equal(matrix[0][n - 1], true);
+  assert.equal(matrix[n - 1][0], true);
+  assert.equal(matrix[n - 8][8], true);
+
+  // Check SVG hides URL when custom ariaLabel is supplied
+  const hiddenSvg = renderQrSvg(targetUrl, 196, { ariaLabel: "WiFast Android App Download QR Code" });
+  assert.ok(hiddenSvg.includes('aria-label="WiFast Android App Download QR Code"'));
+  assert.ok(!hiddenSvg.includes("gen-lang-client-0101998663"));
+
+  // Check openAndroidDownloadModal hides URL and Copy Link button
+  const appJs = fs.readFileSync(path.join(PUBLIC_DIR, "app.js"), "utf8");
+  const modalStart = appJs.indexOf("function openAndroidDownloadModal()");
+  const modalEnd = appJs.indexOf("function openWebAppInstallGuideModal()");
+  const modalSrc = appJs.slice(modalStart, modalEnd);
+  assert.ok(modalSrc.includes("renderQrSvg(qrDownloadTarget"));
+  assert.ok(modalSrc.includes("triggerAndroidApkDownload"));
+  assert.ok(!modalSrc.includes("fsAndroidCopyBtn"));
+  assert.ok(!modalSrc.includes("escapeHtml(apkUrl)"));
+  assert.ok(!modalSrc.includes("Copy Link"));
+  assert.ok(appJs.includes('id="profileDownloadAndroidBtn"'));
+
+  // Check service worker bypasses /download-android and .apk files
+  const swJs = fs.readFileSync(path.join(PUBLIC_DIR, "sw.js"), "utf8");
+  assert.ok(swJs.includes('url.pathname === "/download-android"'));
+  assert.ok(swJs.includes('url.pathname.endsWith(".apk")'));
+
+  // Check Firebase Hosting configs rewrite /download-android to /downloads/wifast-repair-hub.apk before catch-all
+  for (const cfgPath of [
+    path.resolve(PUBLIC_DIR, "../../firebase.json"),
+    path.resolve(PUBLIC_DIR, "../firebase.json")
+  ]) {
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    const rewrites = cfg.hosting?.rewrites || [];
+    const dlIdx = rewrites.findIndex((r) => r.source === "/download-android");
+    const catchAllIdx = rewrites.findIndex((r) => r.source === "**");
+    assert.ok(dlIdx >= 0 && dlIdx < catchAllIdx, `${cfgPath} must rewrite /download-android before **`);
+    assert.equal(rewrites[dlIdx].destination, "/downloads/wifast-repair-hub.apk");
+    const hdrs = cfg.hosting?.headers || [];
+    assert.ok(hdrs.some((h) => h.source === "/download-android"));
+    assert.ok(hdrs.some((h) => h.source === "**/*.apk"));
+  }
+
+  // Check live HTTP server serves /download-android with Android APK headers and valid ZIP/APK magic bytes
+  const { server, port, host } = await startWebAppServer({ port: 0, host: "127.0.0.1" });
+  try {
+    const res = await fetch(`http://${host}:${port}/download-android`, { method: "HEAD" });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/vnd.android.package-archive");
+    assert.ok((res.headers.get("content-disposition") || "").includes("WiFast-Repair-Hub.apk"));
+    assert.ok(Number(res.headers.get("content-length") || 0) > 1_000_000);
+
+    const apkRes = await fetch(`http://${host}:${port}/download-android`);
+    assert.equal(apkRes.status, 200);
+    const reader = apkRes.body.getReader();
+    const firstChunk = await reader.read();
+    await reader.cancel();
+    assert.ok(firstChunk.value && firstChunk.value[0] === 0x50 && firstChunk.value[1] === 0x4b);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 

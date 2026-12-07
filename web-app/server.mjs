@@ -17,7 +17,8 @@ const MIME_TYPES = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
-  ".ico": "image/x-icon"
+  ".ico": "image/x-icon",
+  ".apk": "application/vnd.android.package-archive"
 };
 
 export function createWebAppServer({ publicDir = PUBLIC_DIR } = {}) {
@@ -34,6 +35,9 @@ export function createWebAppServer({ publicDir = PUBLIC_DIR } = {}) {
     }
 
     if (relPath === "/") relPath = "/index.html";
+    if (relPath === "/download-android" || relPath === "/download-android/") {
+      relPath = "/downloads/wifast-repair-hub.apk";
+    }
     if (relPath === "/icon.png" && !fs.existsSync(path.join(resolvedRoot, "icon.png"))) {
       relPath = "/icon.svg";
     }
@@ -62,13 +66,18 @@ export function createWebAppServer({ publicDir = PUBLIC_DIR } = {}) {
 
     const servedExt = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[servedExt] || "application/octet-stream";
+    const stat = fs.statSync(filePath);
     const headers = {
       "Content-Type": contentType,
+      "Content-Length": String(stat.size),
       "X-Content-Type-Options": "nosniff"
     };
 
     if (servedExt === ".html") {
       headers["Cross-Origin-Opener-Policy"] = "same-origin-allow-popups";
+      headers["Cache-Control"] = "no-cache";
+    } else if (servedExt === ".apk") {
+      headers["Content-Disposition"] = 'attachment; filename="WiFast-Repair-Hub.apk"';
       headers["Cache-Control"] = "no-cache";
     } else if (servedExt === ".js" || servedExt === ".mjs" || servedExt === ".css") {
       headers["Cache-Control"] = "no-cache";
@@ -76,15 +85,19 @@ export function createWebAppServer({ publicDir = PUBLIC_DIR } = {}) {
       headers["Cache-Control"] = "public, max-age=3600";
     }
 
-    fs.readFile(filePath, (err, content) => {
-      if (err) {
+    res.writeHead(200, headers);
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(filePath);
+    stream.on("error", () => {
+      if (!res.headersSent) {
         res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
-        res.end("Internal Server Error");
-        return;
       }
-      res.writeHead(200, headers);
-      res.end(content);
+      res.end("Internal Server Error");
     });
+    stream.pipe(res);
   });
 }
 

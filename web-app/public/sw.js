@@ -29,8 +29,15 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  // Never intercept external Firebase, Firestore, Google Auth, or CDN requests
+  // Never intercept external Firebase, Firestore, Google Auth, CDN, or APK download requests
   if (url.origin !== self.location.origin) return;
+  if (
+    url.pathname === "/download-android" ||
+    url.pathname === "/download-android/" ||
+    url.pathname.endsWith(".apk")
+  ) {
+    return;
+  }
 
   if (req.mode === "navigate") {
     event.respondWith(
