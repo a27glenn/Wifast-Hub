@@ -1679,4 +1679,307 @@ ${surveyLines ? `<h3>Stage Satisfaction Surveys</h3><ul>${surveyLines}</ul>` : "
 </body></html>`;
 }
 
+export function shouldReturnJobToOpenOnScheduleChange(
+  actorRole = "TECHNICIAN",
+  scheduleStatus = "ON_SCHEDULE",
+  rescheduledByCustomer = false
+) {
+  const roleUpper = String(actorRole || "").trim().toUpperCase();
+  const statusUpper = String(scheduleStatus || "").trim().toUpperCase();
+  return (
+    roleUpper === "TECHNICIAN" &&
+    (["RESCHEDULED", "DELAYED"].includes(statusUpper) || Boolean(rescheduledByCustomer))
+  );
+}
+
+export function areaTokenMatches(candidate = "", targetArea = "") {
+  const cand = String(candidate || "").trim().toLowerCase();
+  const targ = String(targetArea || "").trim().toLowerCase();
+  if (!cand || !targ) return false;
+  if (cand === targ || cand.includes(targ) || targ.includes(cand)) return true;
+  const norm = (s) => s.replace(/\bcity\b/gi, "").replace(/[^a-z0-9]+/gi, " ").trim();
+  const cNorm = norm(cand);
+  const tNorm = norm(targ);
+  return Boolean(cNorm && tNorm && (cNorm === tNorm || cNorm.includes(tNorm) || tNorm.includes(cNorm)));
+}
+
+export function resolvePartnerAssignmentForArea({
+  cityArea = "",
+  partnerDepartments = [],
+  branches = [],
+  partnerManagers = []
+} = {}) {
+  const area = String(cityArea || "").trim();
+  const depts = Array.isArray(partnerDepartments) ? partnerDepartments.filter((d) => d && d.active !== false) : [];
+  const activeBranches = Array.isArray(branches) ? branches.filter((b) => b && b.active !== false) : [];
+  const mgrList = Array.isArray(partnerManagers) ? partnerManagers : [];
+
+  const matchedDept = area
+    ? depts.find(
+        (d) =>
+          (Array.isArray(d.coverageAreas) && d.coverageAreas.some((a) => areaTokenMatches(a, area))) ||
+          areaTokenMatches(d.branchName, area) ||
+          areaTokenMatches(d.name, area)
+      ) || null
+    : null;
+
+  const matchedBranch = area
+    ? activeBranches.find(
+        (b) =>
+          areaTokenMatches(b.cityArea, area) ||
+          (Array.isArray(b.coverageAreas) && b.coverageAreas.some((a) => areaTokenMatches(a, area))) ||
+          areaTokenMatches(b.name, area)
+      ) ||
+      (matchedDept?.branchId ? activeBranches.find((b) => b.id === matchedDept.branchId) || null : null)
+    : null;
+
+  const deptViaBranch =
+    !matchedDept && matchedBranch
+      ? depts.find(
+          (d) =>
+            d.branchId === matchedBranch.id ||
+            (Array.isArray(d.coverageAreas) && d.coverageAreas.some((a) => areaTokenMatches(a, matchedBranch.cityArea)))
+        ) || null
+      : matchedDept;
+
+  const resolvedMgrEmail =
+    (deptViaBranch?.managerEmails || []).find((e) => String(e || "").trim())?.trim().toLowerCase() ||
+    (matchedBranch?.partnerManagerEmails || []).find((e) => String(e || "").trim())?.trim().toLowerCase() ||
+    "";
+  const resolvedMgr = resolvedMgrEmail
+    ? mgrList.find((m) => String(m?.email || "").trim().toLowerCase() === resolvedMgrEmail)
+    : null;
+  const resolvedMgrName = resolvedMgrEmail
+    ? String(resolvedMgr?.displayName || "").trim() || resolvedMgrEmail.split("@")[0]
+    : "";
+
+  return {
+    departmentId: deptViaBranch?.id || "",
+    branchId: matchedBranch?.id || deptViaBranch?.branchId || "",
+    branchName: matchedBranch?.name || deptViaBranch?.branchName || "",
+    assignedManagerEmail: resolvedMgrEmail,
+    assignedManagerName: resolvedMgrName
+  };
+}
+
+export function doesPartnerManagerOwnPartner({
+  managerEmail = "",
+  isAdmin = false,
+  partner = {},
+  partnerDepartments = [],
+  branches = []
+} = {}) {
+  if (isAdmin) return true;
+  const normEmail = String(managerEmail || "").trim().toLowerCase();
+  if (!normEmail) return false;
+
+  const assignedEmail = String(partner?.assignedManagerEmail || "").trim().toLowerCase();
+  if (assignedEmail) {
+    return assignedEmail === normEmail;
+  }
+
+  const depts = Array.isArray(partnerDepartments) ? partnerDepartments : [];
+  const brs = Array.isArray(branches) ? branches : [];
+
+  if (partner?.departmentId) {
+    const dept = depts.find((d) => d.id === partner.departmentId);
+    if (dept) {
+      return (dept.managerEmails || []).some((e) => String(e || "").trim().toLowerCase() === normEmail);
+    }
+  }
+
+  if (partner?.branchId) {
+    const branch = brs.find((b) => b.id === partner.branchId);
+    if (branch && (branch.partnerManagerEmails || []).some((e) => String(e || "").trim().toLowerCase() === normEmail)) {
+      return true;
+    }
+    const linkedDept = depts.find((d) => d.branchId === partner.branchId);
+    if (linkedDept && (linkedDept.managerEmails || []).some((e) => String(e || "").trim().toLowerCase() === normEmail)) {
+      return true;
+    }
+  }
+
+  if (partner?.cityArea) {
+    const matchingDepts = depts.filter(
+      (d) =>
+        d &&
+        d.active !== false &&
+        ((Array.isArray(d.coverageAreas) && d.coverageAreas.some((a) => areaTokenMatches(a, partner.cityArea))) ||
+          areaTokenMatches(d.branchName, partner.cityArea))
+    );
+    if (matchingDepts.length > 0) {
+      return matchingDepts.some((d) => (d.managerEmails || []).some((e) => String(e || "").trim().toLowerCase() === normEmail));
+    }
+    const matchingBranches = brs.filter(
+      (b) =>
+        b &&
+        b.active !== false &&
+        (areaTokenMatches(b.cityArea, partner.cityArea) ||
+          (Array.isArray(b.coverageAreas) && b.coverageAreas.some((a) => areaTokenMatches(a, partner.cityArea))))
+    );
+    if (matchingBranches.length > 0) {
+      return matchingBranches.some((b) =>
+        (b.partnerManagerEmails || []).some((e) => String(e || "").trim().toLowerCase() === normEmail)
+      );
+    }
+  }
+  return false;
+}
+
+export function filterPartnersForPartnerManager({
+  managerEmail = "",
+  isAdmin = false,
+  partners = [],
+  partnerDepartments = [],
+  branches = []
+} = {}) {
+  const list = Array.isArray(partners) ? partners : [];
+  if (isAdmin) return list;
+  return list.filter((partner) =>
+    doesPartnerManagerOwnPartner({
+      managerEmail,
+      isAdmin: false,
+      partner,
+      partnerDepartments,
+      branches
+    })
+  );
+}
+
+export const VISITOR_ONLINE_WINDOW_MILLIS = 90_000;
+export const VISITOR_IDLE_WINDOW_MILLIS = 5 * 60_000;
+
+export function getEffectiveVisitorState(session = {}, nowMillis = Date.now()) {
+  const rawStatus = String(session?.status || "").trim().toUpperCase();
+  if (rawStatus === "OFFLINE") return "OFFLINE";
+  const lastSeen = Number(session?.lastSeenAtMillis || 0);
+  if (lastSeen <= 0) return rawStatus === "IDLE" ? "IDLE" : "ONLINE";
+  const age = Math.max(0, Number(nowMillis) - lastSeen);
+  if (age > VISITOR_IDLE_WINDOW_MILLIS) return "OFFLINE";
+  if (rawStatus === "IDLE" || age > VISITOR_ONLINE_WINDOW_MILLIS) return "IDLE";
+  return "ONLINE";
+}
+
+export function formatVisitorSurfaceLabel(surface = "", activeTab = "") {
+  const cleanSurface = String(surface || "APP").trim().toUpperCase();
+  const cleanTab = String(activeTab || "").trim();
+  const baseMap = {
+    STOREFRONT: "Public Storefront",
+    AUTH: "Sign-In",
+    CUSTOMER_WORKSPACE: "Customer Hub",
+    TECHNICIAN_WORKSPACE: "Technician Hub",
+    MANAGER_WORKSPACE: "Operations Mgr",
+    PARTNER_MANAGER_WORKSPACE: "Partner Mgr",
+    PARTNER_COLLECTOR_WORKSPACE: "Collector",
+    ADMIN_DASHBOARD: "Admin Hub",
+    JOB_DETAIL: "Job Detail"
+  };
+  const base = baseMap[cleanSurface] || cleanSurface.replace(/_/g, " ");
+  return cleanTab ? `${base} • ${cleanTab}` : base;
+}
+
+export function formatRelativeLastSeen(lastSeenAtMillis = 0, nowMillis = Date.now()) {
+  const ts = Number(lastSeenAtMillis || 0);
+  if (ts <= 0) return "Unknown";
+  const diffSec = Math.max(0, Math.floor((Number(nowMillis) - ts) / 1000));
+  if (diffSec < 15) return "Just now";
+  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  return `${Math.floor(diffSec / 3600)}h ago`;
+}
+
+export function summarizeVisitorSessions(sessions = [], nowMillis = Date.now()) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  let onlineCount = 0;
+  let idleCount = 0;
+  let offlineCount = 0;
+  let webCount = 0;
+  let androidCount = 0;
+  let windowsCount = 0;
+  let guestCount = 0;
+  let customerCount = 0;
+  let techCount = 0;
+  let managerCount = 0;
+  let adminCount = 0;
+  const surfaceCounts = new Map();
+
+  for (const s of list) {
+    if (!s) continue;
+    const state = getEffectiveVisitorState(s, nowMillis);
+    if (state === "OFFLINE") {
+      offlineCount += 1;
+      continue;
+    }
+    if (state === "IDLE") idleCount += 1;
+    else onlineCount += 1;
+
+    const plat = String(s.platform || "").trim().toUpperCase();
+    if (plat === "WEB") webCount += 1;
+    else if (plat === "ANDROID") androidCount += 1;
+    else if (plat === "WINDOWS") windowsCount += 1;
+
+    const role = String(s.visitorRole || "").trim().toUpperCase();
+    if (role === "GUEST") guestCount += 1;
+    else if (role === "CUSTOMER") customerCount += 1;
+    else if (role === "TECHNICIAN") techCount += 1;
+    else if (role === "MANAGER" || role === "PARTNER_COLLECTOR") managerCount += 1;
+    else if (role === "ADMIN" || role === "CO_ADMIN") adminCount += 1;
+
+    const surfLabel = formatVisitorSurfaceLabel(s.surface, s.activeTab);
+    surfaceCounts.set(surfLabel, (surfaceCounts.get(surfLabel) || 0) + 1);
+  }
+
+  const topSurfaces = [...surfaceCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([surface, count]) => ({ surface, count }));
+
+  return {
+    liveTotal: onlineCount + idleCount,
+    onlineCount,
+    idleCount,
+    offlineCount,
+    webCount,
+    androidCount,
+    windowsCount,
+    guestCount,
+    customerCount,
+    techCount,
+    managerCount,
+    adminCount,
+    topSurfaces
+  };
+}
+
+export function filterVisitorSessions(
+  sessions = [],
+  { filter = "ALL_LIVE", includeOffline = false, nowMillis = Date.now() } = {}
+) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  const normFilter = String(filter || "ALL_LIVE").trim().toUpperCase();
+  const rank = { ONLINE: 0, IDLE: 1, OFFLINE: 2 };
+  return list
+    .filter((s) => {
+      if (!s) return false;
+      const state = getEffectiveVisitorState(s, nowMillis);
+      if (!includeOffline && state === "OFFLINE") return false;
+      const plat = String(s.platform || "").trim().toUpperCase();
+      const role = String(s.visitorRole || "").trim().toUpperCase();
+      if (normFilter === "WEB" || normFilter === "ANDROID" || normFilter === "WINDOWS") {
+        return plat === normFilter;
+      }
+      if (normFilter === "GUESTS") return role === "GUEST";
+      if (normFilter === "SIGNED_IN") return role !== "GUEST";
+      return true;
+    })
+    .sort((a, b) => {
+      const sa = rank[getEffectiveVisitorState(a, nowMillis)] ?? 2;
+      const sb = rank[getEffectiveVisitorState(b, nowMillis)] ?? 2;
+      if (sa !== sb) return sa - sb;
+      return Number(b.lastSeenAtMillis || 0) - Number(a.lastSeenAtMillis || 0);
+    });
+}
+
+
+
 

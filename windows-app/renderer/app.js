@@ -86,7 +86,8 @@ import {
   updateOwnUserProfile,
   updateRepairFieldTracking,
   uploadRepairPhoto,
-  uploadRepairPhotoAsRole
+  uploadRepairPhotoAsRole,
+  upsertVisitorSession
 } from "/firebase-service.mjs";
 
 import {
@@ -194,7 +195,42 @@ function persistRecentKbSearches(list) {
   }
 }
 
+const STORAGE_DESKTOP_VISITOR_ID_KEY = "wifast_desktop_visitor_session_id";
+const STORAGE_DESKTOP_VISITOR_STARTED_KEY = "wifast_desktop_visitor_started_at";
+
+function createDesktopVisitorSessionId() {
+  const rand =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().replace(/-/g, "").slice(0, 16)
+      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  return `win_${rand}`;
+}
+
+function loadOrInitDesktopVisitorSession() {
+  try {
+    let id = sessionStorage.getItem(STORAGE_DESKTOP_VISITOR_ID_KEY) || "";
+    let started = Number(sessionStorage.getItem(STORAGE_DESKTOP_VISITOR_STARTED_KEY) || 0);
+    if (!id || id.length < 8) {
+      id = createDesktopVisitorSessionId();
+      sessionStorage.setItem(STORAGE_DESKTOP_VISITOR_ID_KEY, id);
+    }
+    if (!started || started <= 0) {
+      started = Date.now();
+      sessionStorage.setItem(STORAGE_DESKTOP_VISITOR_STARTED_KEY, String(started));
+    }
+    return { id, started };
+  } catch {
+    return { id: createDesktopVisitorSessionId(), started: Date.now() };
+  }
+}
+
+const initialDesktopVisitorSession = loadOrInitDesktopVisitorSession();
+
 const state = {
+  visitorSessionId: initialDesktopVisitorSession.id,
+  visitorSessionStartedAt: initialDesktopVisitorSession.started,
+  visitorHeartbeatTimer: null,
+  visitorSessions: [],
   currentUser: null,
   userProfile: null,
   platformSettings: null,
@@ -629,6 +665,70 @@ function switchTab(tabName) {
   dom.pageTitle.textContent = found.title;
   dom.pageSubtitle.textContent = found.subtitle;
   renderActiveTab();
+  syncVisitorPresence("ONLINE");
+}
+
+function rotateDesktopVisitorSession() {
+  const id = createDesktopVisitorSessionId();
+  const started = Date.now();
+  state.visitorSessionId = id;
+  state.visitorSessionStartedAt = started;
+  try {
+    sessionStorage.setItem(STORAGE_DESKTOP_VISITOR_ID_KEY, id);
+    sessionStorage.setItem(STORAGE_DESKTOP_VISITOR_STARTED_KEY, String(started));
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+function resolveAuthorizedVisitorRole() {
+  if (!state.currentUser) return "CUSTOMER";
+  if (state.roleAuth?.isPrimaryAdmin) return "ADMIN";
+  if (state.roleAuth?.isCoAdmin || state.roleAuth?.isAdmin) return "CO_ADMIN";
+  if (state.roleAuth?.isManager) return "MANAGER";
+  if (state.workspaceMode === "TECHNICIAN" || state.userProfile?.role === "TECHNICIAN") return "TECHNICIAN";
+  return "CUSTOMER";
+}
+
+function resolveVisitorSurface() {
+  if (state.activeJobModalId) return "JOB_DETAIL";
+  switch (state.workspaceMode) {
+    case "ADMIN":
+      return "ADMIN_DASHBOARD";
+    case "MANAGER":
+      return "MANAGER_WORKSPACE";
+    case "TECHNICIAN":
+      return "TECHNICIAN_WORKSPACE";
+    default:
+      return "CUSTOMER_WORKSPACE";
+  }
+}
+
+async function syncVisitorPresence(statusOverride = null) {
+  if (!state.currentUser?.uid) return;
+  try {
+    const isHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+    const effectiveStatus = statusOverride || (isHidden ? "IDLE" : "ONLINE");
+    const visitorName =
+      state.userProfile?.displayName ||
+      state.currentUser?.displayName ||
+      state.currentUser?.email?.split("@")[0] ||
+      "WiFast Desktop User";
+    await upsertVisitorSession({
+      sessionId: state.visitorSessionId,
+      visitorName,
+      visitorRole: resolveAuthorizedVisitorRole(),
+      surface: resolveVisitorSurface(),
+      activeTab: state.needsRoleSelection ? "role-picker" : String(state.activeTab || ""),
+      cityArea: state.userProfile?.cityArea || "",
+      language: "en",
+      status: effectiveStatus,
+      deviceSummary: "Windows Desktop App",
+      startedAtMillis: state.visitorSessionStartedAt
+    });
+  } catch {
+    // Non-blocking heartbeat
+  }
 }
 
 function updateSidebarAndBadges() {
@@ -2628,10 +2728,19 @@ function renderJobModal() {
               <input id="mSchedSlot" type="text" value="${escapeHtml(job.preferredSchedule || "")}" placeholder="e.g., Tomorrow 2:00 PM" />
             </label>
           </div>
+          <label class="mt-8" style="flex-direction:row;align-items:center;gap:8px;">
+            <input id="mSchedCustResched" type="checkbox" ${job.rescheduledByCustomer ? "checked" : ""} style="width:auto;" />
+            <span>Customer requested reschedule</span>
+          </label>
           <label class="mt-8">
             Delay / Reschedule Remarks
             <textarea id="mSchedRemarks" rows="2" placeholder="Explain any delay, parts lead time, or new schedule...">${escapeHtml(job.scheduleRemarks || "")}</textarea>
           </label>
+          ${
+            !isStaffWorkspace && isAssignedTech
+              ? `<div id="mSchedOpenNotice" class="small mt-8" style="color:#FCD34D;">Note: Marking this job order as Rescheduled or Delayed automatically returns it to the Open Jobs Board so another available technician can claim it.</div>`
+              : ""
+          }
           <button id="mSchedSaveBtn" class="btn btn-primary btn-sm mt-8" type="submit">Save Schedule / Delay Remarks</button>
         </form>`
           : ""
@@ -2889,17 +2998,25 @@ function renderJobModal() {
     const btn = dom.modalDialog.querySelector("#mSchedSaveBtn");
     btn.disabled = true;
     try {
-      await updateJobScheduleAndRemarks(
+      const schedStatus = dom.modalDialog.querySelector("#mSchedStatus").value;
+      const scheduleActorRole = !isStaffWorkspace && isAssignedTech ? "TECHNICIAN" : getActorRole();
+      const res = await updateJobScheduleAndRemarks(
         job,
         {
-          scheduleStatus: dom.modalDialog.querySelector("#mSchedStatus").value,
+          scheduleStatus: schedStatus,
           preferredSchedule: dom.modalDialog.querySelector("#mSchedSlot").value,
-          scheduleRemarks: dom.modalDialog.querySelector("#mSchedRemarks").value
+          scheduleRemarks: dom.modalDialog.querySelector("#mSchedRemarks").value,
+          rescheduledByCustomer: Boolean(dom.modalDialog.querySelector("#mSchedCustResched")?.checked)
         },
         getActorName(),
-        getActorRole()
+        scheduleActorRole
       );
-      showToast(`Updated schedule & delay remarks for ${job.jobCode}.`);
+      if (res?.returnedToOpen) {
+        closeModal();
+        showToast(`${job.jobCode} (${schedStatus}) returned to Open Jobs Board.`);
+      } else {
+        showToast(`Updated schedule & delay remarks for ${job.jobCode}.`);
+      }
     } catch (err) {
       showToast(err.message, true);
       btn.disabled = false;
@@ -3548,6 +3665,10 @@ function startPrivilegedSubscription(roleAuth) {
         state.partnerDocuments = list;
         renderActiveTab();
       },
+      onVisitorSessions: (list) => {
+        state.visitorSessions = list;
+        renderActiveTab();
+      },
       onError: (err) => {
         showToast(err?.message || "Staff sync warning.", true);
       }
@@ -3954,6 +4075,8 @@ function renderRolePicker() {
 
   dom.rolePickerCard.querySelector("#rolePickerSignOutBtn")?.addEventListener("click", async () => {
     setNeedsRoleSelection(false);
+    await syncVisitorPresence("OFFLINE");
+    rotateDesktopVisitorSession();
     await signOutAccount();
   });
 }
@@ -4572,8 +4695,28 @@ async function initApp() {
     closeModal();
     setNeedsRoleSelection(false);
     state.justSignedInViaButton = false;
+    await syncVisitorPresence("OFFLINE");
+    rotateDesktopVisitorSession();
     await signOutAccount();
   });
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      syncVisitorPresence(document.visibilityState === "hidden" ? "IDLE" : "ONLINE");
+    });
+  }
+  window.addEventListener("pagehide", () => {
+    syncVisitorPresence("OFFLINE");
+  });
+  if (state.visitorHeartbeatTimer) clearInterval(state.visitorHeartbeatTimer);
+  state.visitorHeartbeatTimer = setInterval(() => {
+    if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+      syncVisitorPresence("ONLINE");
+    }
+    if (state.workspaceMode === "ADMIN" && state.activeTab === "adm-overview") {
+      renderActiveTab();
+    }
+  }, 25000);
 
   dom.aiAssistantBtn?.addEventListener("click", () => openAiAssistantModal());
   dom.reopenRolePickerBtn?.addEventListener("click", () => reopenRolePicker());
@@ -4598,6 +4741,7 @@ async function initApp() {
     if (!user) {
       state.currentUser = null;
       state.userProfile = null;
+      state.visitorSessions = [];
       state.justSignedInViaButton = false;
       state.roleAuth = {
         isPrimaryAdmin: false,

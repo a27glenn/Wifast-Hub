@@ -18,37 +18,42 @@
           <img src="/icon.svg" alt="WiFast Repair Hub Logo" class="sidebar-logo" />
           <div>
             <strong>WiFast Repair Hub</strong>
-            <div class="small muted">PisoWiFi, Networking &amp; Device Repair Marketplace</div>
+            <div class="small muted" data-i18n="storefrontSubtitle">PisoWiFi, Networking &amp; Device Repair Marketplace</div>
           </div>
         </div>
         <div class="row-gap">
-          <button id="fsBookRepairBtn" class="btn btn-emerald btn-sm" type="button">+ Book Repair</button>
-          <button id="fsGoSignInBtn" class="btn btn-primary btn-sm" type="button">Sign In / Register</button>
+          <select id="fsLangSelect" class="lang-select" aria-label="Language">
+            <option value="en">🌐 EN • English</option>
+            <option value="tl">🌐 TL • Tagalog</option>
+            <option value="bis">🌐 BIS • Bisaya</option>
+          </select>
+          <button id="fsBookRepairBtn" class="btn btn-emerald btn-sm" type="button" data-i18n="bookRepairBtn">+ Book Repair</button>
+          <button id="fsGoSignInBtn" class="btn btn-primary btn-sm" type="button" data-i18n="signInRegisterBtn">Sign In / Register</button>
         </div>
       </header>
       <main class="front-store-main">
         <div class="front-store-hero">
           <div>
-            <span class="pill pill-info">Android + Windows + Web Live Cloud Sync</span>
-            <h1 style="margin:10px 0 8px;">Repair Services. Trusted Technicians. PisoWiFi Partner Network.</h1>
-            <p class="muted">Schedule verified onsite or pickup repairs, track every stage in real time, scan machine QR codes, or shop tested PisoWiFi hardware and accessories.</p>
+            <span class="pill pill-info" data-i18n="cloudSyncBadge">Android + Windows + Web Live Cloud Sync</span>
+            <h1 style="margin:10px 0 8px;" data-i18n="heroTitle">Repair Services. Trusted Technicians. PisoWiFi Partner Network.</h1>
+            <p class="muted" data-i18n="heroSubtitle">Schedule verified onsite or pickup repairs, track every stage in real time, scan machine QR codes, or shop tested PisoWiFi hardware and accessories.</p>
             <div class="row-gap mt-16">
-              <button id="fsHeroBookBtn" class="btn btn-primary btn-lg" type="button">🔧 Book a Repair Now</button>
-              <button id="fsHeroShopBtn" class="btn btn-outline btn-lg" type="button">🛒 Browse Parts &amp; Hardware</button>
+              <button id="fsHeroBookBtn" class="btn btn-primary btn-lg" type="button" data-i18n="heroBookBtn">🔧 Book a Repair Now</button>
+              <button id="fsHeroShopBtn" class="btn btn-outline btn-lg" type="button" data-i18n="heroShopBtn">🛒 Browse Parts &amp; Hardware</button>
             </div>
             <div class="fs-app-strip mt-16">
               <button id="fsDownloadAndroidBtn" class="fs-app-btn fs-app-btn--android" type="button">
                 <span class="fs-app-btn-icon" aria-hidden="true">🤖</span>
                 <span>
-                  <strong>Download Android App</strong>
-                  <small>Direct APK &amp; QR Sync Install</small>
+                  <strong data-i18n="downloadAndroidTitle">Download Android App</strong>
+                  <small data-i18n="downloadAndroidSub">Direct APK &amp; QR Sync Install</small>
                 </span>
               </button>
               <button id="fsInstallWebBtn" class="fs-app-btn fs-app-btn--web" type="button">
                 <span class="fs-app-btn-icon" aria-hidden="true">🌐</span>
                 <span>
-                  <strong>Install Web App</strong>
-                  <small>Add PWA to Home / Desktop</small>
+                  <strong data-i18n="installWebTitle">Install Web App</strong>
+                  <small data-i18n="installWebSub">Add PWA to Home / Desktop</small>
                 </span>
               </button>
             </div>
@@ -65,8 +70,8 @@
 
         <section id="fsProductsSection" class="mt-16">
           <div class="row-between">
-            <h2>Featured Parts &amp; Hardware</h2>
-            <span class="small muted">Click any product to sign in and order</span>
+            <h2 data-i18n="featuredPartsTitle">Featured Parts &amp; Hardware</h2>
+            <span class="small muted" data-i18n="featuredPartsHint">Click any product to sign in and order</span>
           </div>
           <div id="frontProductsGrid" class="grid-3 mt-12"></div>
         </section>
@@ -75,14 +80,14 @@
         <div class="front-store-footer-inner">
           <div>
             <strong>WiFast Repair Hub</strong>
-            <p class="small muted mt-8">Nationwide PisoWiFi, Computer, Aircon &amp; Electronics Repair Operations.</p>
+            <p class="small muted mt-8" data-i18n="footerAbout">Nationwide PisoWiFi, Computer, Aircon &amp; Electronics Repair Operations.</p>
           </div>
           <div>
-            <strong>Customer Services</strong>
-            <div class="small muted mt-8">Live 5-Step Repair Tracker • 30-Day Warranty Terms • Cost Estimator • Tech Knowledge Base</div>
+            <strong data-i18n="footerServicesTitle">Customer Services</strong>
+            <div class="small muted mt-8" data-i18n="footerServicesText">Live 5-Step Repair Tracker • 30-Day Warranty Terms • Cost Estimator • Tech Knowledge Base</div>
           </div>
           <div>
-            <strong>Partner &amp; Branches</strong>
+            <strong data-i18n="footerBranchesTitle">Partner &amp; Branches</strong>
             <div id="fsBranchCountNote" class="small muted mt-8">Synced across Android, Windows Desktop &amp; Web.</div>
           </div>
         </div>
@@ -93,8 +98,15 @@
     <section id="authView" class="auth-shell hidden">
       <div class="auth-card">
         <div class="row-between mb-8">
-          <button id="backToStoreBtn" class="btn btn-outline btn-sm" type="button">← Back to Storefront</button>
-          <span class="pill pill-info">Google Cloud Sign-In</span>
+          <button id="backToStoreBtn" class="btn btn-outline btn-sm" type="button" data-i18n="backToStorefront">← Back to Storefront</button>
+          <div class="row-gap">
+            <select id="authLangSelect" class="lang-select" aria-label="Language">
+              <option value="en">🌐 EN • English</option>
+              <option value="tl">🌐 TL • Tagalog</option>
+              <option value="bis">🌐 BIS • Bisaya</option>
+            </select>
+            <span class="pill pill-info">Google Cloud Sign-In</span>
+          </div>
         </div>
         <div class="hero-banner-wrap">
           <img src="/hero-repair-hub.svg" alt="WiFast Repair Hub technician repairing PisoWiFi and router equipment" class="hero-banner-img" />
@@ -105,7 +117,7 @@
           <div>
             <span class="pill pill-info">Android + Windows + Web Synced</span>
             <h1>WiFast Repair Hub</h1>
-            <p class="muted">Repair Services. Trusted Technicians. Reliable Solutions.</p>
+            <p class="muted" data-i18n="authTagline">Repair Services. Trusted Technicians. Reliable Solutions.</p>
           </div>
         </div>
 
@@ -125,13 +137,13 @@
         </div>
 
         <button id="googleSignInBtn" class="btn btn-primary btn-lg" type="button">
-          <span class="btn-icon">G</span> Sign in with Google
+          <span class="btn-icon">G</span> <span data-i18n="signInGoogleBtn">Sign in with Google</span>
         </button>
 
         <div id="authStatusBanner" class="banner hidden"></div>
 
         <div class="divider-row">
-          <button id="toggleRegisterBtn" class="btn btn-outline btn-lg" type="button">
+          <button id="toggleRegisterBtn" class="btn btn-outline btn-lg" type="button" data-i18n="createUserBtn">
             Create User (Register)
           </button>
         </div>
@@ -229,10 +241,10 @@
         <div class="sidebar-footer">
           <div class="sync-pill">
             <span class="dot-live"></span>
-            <span>Live Cloud Sync</span>
+            <span data-i18n="liveCloudSync">Live Cloud Sync</span>
           </div>
           <div id="sidebarUserSummary" class="user-chip"></div>
-          <button id="signOutBtn" class="btn btn-outline btn-sm" type="button">Sign Out</button>
+          <button id="signOutBtn" class="btn btn-outline btn-sm" type="button" data-i18n="signOutBtn">Sign Out</button>
         </div>
       </aside>
 
@@ -243,16 +255,21 @@
             <p id="pageSubtitle" class="muted small">Synced in real time with WiFast Android, Windows &amp; Cloud.</p>
           </div>
           <div class="topbar-actions">
-            <button id="aiAssistantBtn" class="btn btn-outline btn-sm" type="button">
+            <select id="wsLangSelect" class="lang-select" aria-label="Language">
+              <option value="en">🌐 EN • English</option>
+              <option value="tl">🌐 TL • Tagalog</option>
+              <option value="bis">🌐 BIS • Bisaya</option>
+            </select>
+            <button id="aiAssistantBtn" class="btn btn-outline btn-sm" type="button" data-i18n="aiAssistantBtn">
               ✨ AI Assistant
             </button>
-            <button id="reopenRolePickerBtn" class="btn btn-outline btn-sm" type="button">
+            <button id="reopenRolePickerBtn" class="btn btn-outline btn-sm" type="button" data-i18n="roleBtn">
               Role
             </button>
-            <button id="messengerSupportBtn" class="btn btn-outline btn-sm" type="button">
+            <button id="messengerSupportBtn" class="btn btn-outline btn-sm" type="button" data-i18n="contactAdminFbBtn">
               💬 Contact Admin FB
             </button>
-            <button id="quickNewRepairBtn" class="btn btn-primary btn-sm" type="button">
+            <button id="quickNewRepairBtn" class="btn btn-primary btn-sm" type="button" data-i18n="bookRepairBtn">
               + Book Repair
             </button>
           </div>

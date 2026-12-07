@@ -897,6 +897,7 @@ data class Department(
     val name: String = "",
     val description: String = "",
     val serviceCategories: List<String> = emptyList(),
+    val serviceAreas: List<String> = emptyList(),
     val managerEmails: List<String> = emptyList(),
     val managerNames: Map<String, String> = emptyMap(),
     val maxManagers: Long = 2L,
@@ -1219,6 +1220,7 @@ data class Branch(
     val name: String = "",
     val cityArea: String = "",
     val coverageAreas: List<String> = emptyList(),
+    val partnerManagerEmails: List<String> = emptyList(),
     val address: String = "",
     val phone: String = "",
     val active: Boolean = true,
@@ -1236,7 +1238,11 @@ data class PisoWifiPartner(
     val customerName: String = "",
     val customerEmail: String = "",
     val cityArea: String = "",
+    val branchId: String = "",
+    val branchName: String = "",
     val departmentId: String = "",
+    val assignedManagerEmail: String = "",
+    val assignedManagerName: String = "",
     val machineCount: Long = 1L,
     val machineSerials: List<String> = emptyList(),
     val qrMachines: List<String> = emptyList(),
@@ -1248,6 +1254,11 @@ data class PisoWifiPartner(
     val totalShareCentavos: Long = 0L,
     val totalPaidOutCentavos: Long = 0L,
     val liabilityBalanceCentavos: Long = 0L,
+    val lastShareAmountCentavos: Long = 0L,
+    val lastSharePercent: Double = 60.0,
+    val lastShareDateMillis: Long = 0L,
+    val customerHistoryResetAtMillis: Long = 0L,
+    val managerHistoryResetAtMillis: Long = 0L,
     val highRiskThresholdCentavos: Long = 5000_00L,
     val autoPayoutEnabled: Boolean = false,
     val autoPayoutMilestoneCentavos: Long = 1000_00L,
@@ -1269,6 +1280,9 @@ data class PartnerDepartment(
     @DocumentId val id: String = "",
     val name: String = "",
     val description: String = "",
+    val branchId: String = "",
+    val branchName: String = "",
+    val coverageAreas: List<String> = emptyList(),
     val managerEmails: List<String> = emptyList(),
     val active: Boolean = true,
     val updatedBy: String = "",
@@ -1284,9 +1298,14 @@ data class PartnerSalesLog(
     val customerUid: String = "",
     val partnerCode: String = "",
     val departmentId: String = "",
+    val entryType: String = "SALES_LOG",
+    val collectionId: String = "",
     val grossSalesCentavos: Long = 0L,
+    val billsCentavos: Long = 0L,
+    val sharePercent: Double = 60.0,
     val shareEarnedCentavos: Long = 0L,
     val activeUsersCount: Long = 0L,
+    val logDateMillis: Long = 0L,
     val notes: String = "",
     val description: String = "",
     val recordedByName: String = "",
@@ -1302,14 +1321,104 @@ data class PartnerPayout(
     val partnerCode: String = "",
     val partnerName: String = "",
     val departmentId: String = "",
+    val grossSalesCentavos: Long = 0L,
     val amountCentavos: Long = 0L,
+    val sharePercent: Double = 60.0,
+    val paidAtMillis: Long = 0L,
     val method: String = "GCash",
     val referenceNumber: String = "",
     val notes: String = "",
     val triggerType: String = "MANUAL",
     val status: String = PayoutStatus.PENDING.name,
+    val processedByName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PartnerCollector(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val collectorEmail: String = "",
+    val email: String = "",
+    val displayName: String = "",
+    val phone: String = "",
+    val managerEmail: String = "",
+    val managerName: String = "",
+    val managerUid: String = "",
+    val departmentId: String = "",
+    val slotNumber: Long = 1L,
+    val status: String = "ACTIVE",
+    val notes: String = "",
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val resolvedEmail: String
+        get() = collectorEmail.ifBlank { email }
+
+    val isActive: Boolean
+        get() = status.equals("ACTIVE", ignoreCase = true)
+
+    val isPending: Boolean
+        get() = status.equals("PENDING", ignoreCase = true)
+
+    val isRejected: Boolean
+        get() = status.equals("REJECTED", ignoreCase = true)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PartnerCollectionRecord(
+    @DocumentId val id: String = "",
+    val partnerId: String = "",
+    val customerUid: String = "",
+    val partnerCode: String = "",
+    val partnerName: String = "",
+    val cityArea: String = "",
+    val departmentId: String = "",
+    val managerEmail: String = "",
+    val managerUid: String = "",
+    val collectorEmail: String = "",
+    val collectorName: String = "",
+    val collectorUid: String = "",
+    val scheduledDateMillis: Long = 0L,
+    val collectedDateMillis: Long = 0L,
+    val grossSalesCentavos: Long = 0L,
+    val billsCentavos: Long = 0L,
+    val netCollectibleCentavos: Long = 0L,
+    val sharePercent: Double = 60.0,
+    val customerShareCentavos: Long = 0L,
+    val companyShareCentavos: Long = 0L,
+    val status: String = "SCHEDULED",
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class CollectionShareBreakdown(
+    val grossSalesCentavos: Long,
+    val billsCentavos: Long,
+    val netCollectibleCentavos: Long,
+    val sharePercent: Double,
+    val customerShareCentavos: Long,
+    val companyShareCentavos: Long
+)
+
+data class UnifiedPartnerHistoryEntry(
+    val id: String,
+    val kind: String,
+    val label: String,
+    val dateMillis: Long,
+    val partnerId: String,
+    val partnerCode: String,
+    val grossSalesCentavos: Long,
+    val billsCentavos: Long,
+    val sharePercent: Double,
+    val shareEarnedCentavos: Long,
+    val notes: String,
+    val actorName: String
 )
 
 data class RoiBreakEvenResult(
@@ -1322,6 +1431,7 @@ data class RoiBreakEvenResult(
 object PisoWifiPartnerHelper {
     const val STANDARD_WARRANTY_DAYS = 30L
     const val STANDARD_WARRANTY_TERMS_TITLE = "30-Day Warranty Terms"
+    const val MAX_COLLECTORS_PER_PARTNER_MANAGER = 2
 
     const val PARTNER_AGREEMENT_TEXT =
         "WIFAST PISOWIFI PARTNERS AGREEMENT (v1.0)\n" +
@@ -1339,6 +1449,190 @@ object PisoWifiPartnerHelper {
         totalSalesCentavos >= 3_000_000L -> "GOLD"
         totalSalesCentavos >= 1_000_000L -> "SILVER"
         else -> "BRONZE"
+    }
+
+    fun resolveCollectorSaveStatus(
+        requestedStatus: String,
+        isAdmin: Boolean,
+        existingStatus: String = ""
+    ): String {
+        val validStatuses = setOf("PENDING", "ACTIVE", "SUSPENDED", "REJECTED")
+        val reqUpper = requestedStatus.trim().uppercase()
+        val prevUpper = existingStatus.trim().uppercase()
+        if (isAdmin) {
+            return if (reqUpper in validStatuses) reqUpper else "ACTIVE"
+        }
+        if (prevUpper.isBlank()) {
+            return "PENDING"
+        }
+        if (prevUpper == "ACTIVE" && reqUpper == "SUSPENDED") {
+            return "SUSPENDED"
+        }
+        if (prevUpper in setOf("PENDING", "SUSPENDED", "REJECTED") && reqUpper == "PENDING") {
+            return "PENDING"
+        }
+        return if (prevUpper in validStatuses) prevUpper else "PENDING"
+    }
+
+    fun computeCollectionBreakdown(
+        grossSalesCentavos: Long,
+        billsCentavos: Long,
+        sharePercent: Double
+    ): CollectionShareBreakdown {
+        val gross = grossSalesCentavos.coerceAtLeast(0L)
+        val bills = billsCentavos.coerceAtLeast(0L)
+        val pct = sharePercent.coerceIn(5.0, 95.0)
+        val net = (gross - bills).coerceAtLeast(0L)
+        val customerShare = kotlin.math.round((net * pct) / 100.0).toLong()
+        val companyShare = (net - customerShare).coerceAtLeast(0L)
+        return CollectionShareBreakdown(
+            grossSalesCentavos = gross,
+            billsCentavos = bills,
+            netCollectibleCentavos = net,
+            sharePercent = pct,
+            customerShareCentavos = customerShare,
+            companyShareCentavos = companyShare
+        )
+    }
+
+    fun resolvePayoutGrossCentavos(
+        amountCentavos: Long,
+        sharePercent: Double,
+        explicitGrossCentavos: Long = 0L
+    ): Long {
+        if (explicitGrossCentavos > 0L) return explicitGrossCentavos
+        if (amountCentavos > 0L && sharePercent > 0.0) {
+            return kotlin.math.round((amountCentavos * 100.0) / sharePercent).toLong()
+        }
+        return 0L
+    }
+
+    fun summarizeHistoryTotals(entries: List<UnifiedPartnerHistoryEntry>): Pair<Long, Long> {
+        val totalGross = entries.sumOf { it.grossSalesCentavos.coerceAtLeast(0L) }
+        val totalShared = entries.sumOf { it.shareEarnedCentavos.coerceAtLeast(0L) }
+        return totalGross to totalShared
+    }
+
+    fun buildUnifiedPartnerHistory(
+        salesLogs: List<PartnerSalesLog>,
+        payouts: List<PartnerPayout>,
+        collections: List<PartnerCollectionRecord>,
+        resetAtMillis: Long = 0L
+    ): List<UnifiedPartnerHistoryEntry> {
+        val entries = mutableListOf<UnifiedPartnerHistoryEntry>()
+        val collectedIds = collections
+            .filter { it.status.equals("COLLECTED", ignoreCase = true) }
+            .map { it.id }
+            .toSet()
+
+        collections
+            .filter { it.status.equals("COLLECTED", ignoreCase = true) }
+            .forEach { c ->
+                val dateMs = when {
+                    c.collectedDateMillis > 0L -> c.collectedDateMillis
+                    c.scheduledDateMillis > 0L -> c.scheduledDateMillis
+                    c.updatedAt != null -> c.updatedAt.seconds * 1000L
+                    c.createdAt != null -> c.createdAt.seconds * 1000L
+                    else -> 0L
+                }
+                entries += UnifiedPartnerHistoryEntry(
+                    id = "col_${c.id}",
+                    kind = "COLLECTION",
+                    label = "Coin Collection",
+                    dateMillis = dateMs,
+                    partnerId = c.partnerId,
+                    partnerCode = c.partnerCode,
+                    grossSalesCentavos = c.grossSalesCentavos,
+                    billsCentavos = c.billsCentavos,
+                    sharePercent = c.sharePercent,
+                    shareEarnedCentavos = c.customerShareCentavos,
+                    notes = c.notes.ifBlank { "Collector coin report" },
+                    actorName = c.collectorName.ifBlank { c.collectorEmail }
+                )
+            }
+
+        salesLogs
+            .filter { log -> log.collectionId.isBlank() || log.collectionId !in collectedIds }
+            .forEach { log ->
+                val isRateUpdate = log.entryType.equals("RATE_UPDATE", ignoreCase = true)
+                val dateMs = when {
+                    log.logDateMillis > 0L -> log.logDateMillis
+                    log.createdAt != null -> log.createdAt.seconds * 1000L
+                    else -> 0L
+                }
+                entries += UnifiedPartnerHistoryEntry(
+                    id = "log_${log.id}",
+                    kind = if (isRateUpdate) "RATE_UPDATE" else "SALES_LOG",
+                    label = if (isRateUpdate) "Share Rate Update" else "Share Log",
+                    dateMillis = dateMs,
+                    partnerId = log.partnerId,
+                    partnerCode = log.partnerCode,
+                    grossSalesCentavos = log.grossSalesCentavos,
+                    billsCentavos = log.billsCentavos,
+                    sharePercent = log.sharePercent,
+                    shareEarnedCentavos = log.shareEarnedCentavos,
+                    notes = log.notes.ifBlank { log.description },
+                    actorName = log.recordedByName
+                )
+            }
+
+        payouts.forEach { p ->
+            val dateMs = when {
+                p.paidAtMillis > 0L -> p.paidAtMillis
+                p.createdAt != null -> p.createdAt.seconds * 1000L
+                else -> 0L
+            }
+            val resolvedGross = resolvePayoutGrossCentavos(
+                amountCentavos = p.amountCentavos,
+                sharePercent = p.sharePercent,
+                explicitGrossCentavos = p.grossSalesCentavos
+            )
+            entries += UnifiedPartnerHistoryEntry(
+                id = "pay_${p.id}",
+                kind = "PAYOUT",
+                label = "Payout Sent",
+                dateMillis = dateMs,
+                partnerId = p.partnerId,
+                partnerCode = p.partnerCode,
+                grossSalesCentavos = resolvedGross,
+                billsCentavos = 0L,
+                sharePercent = p.sharePercent,
+                shareEarnedCentavos = p.amountCentavos,
+                notes = listOfNotNull(
+                    p.method.takeIf { it.isNotBlank() },
+                    p.referenceNumber.takeIf { it.isNotBlank() }?.let { "Ref: $it" },
+                    p.notes.takeIf { it.isNotBlank() }
+                ).joinToString(" • "),
+                actorName = p.processedByName
+            )
+        }
+
+        return entries
+            .filter { resetAtMillis <= 0L || it.dateMillis > resetAtMillis }
+            .sortedByDescending { it.dateMillis }
+    }
+
+    fun formatDateIso(millis: Long): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        val target = if (millis > 0L) millis else System.currentTimeMillis()
+        return sdf.format(java.util.Date(target))
+    }
+
+    fun formatShortDate(millis: Long): String {
+        if (millis <= 0L) return "—"
+        val sdf = java.text.SimpleDateFormat("MMM dd, yyyy", java.util.Locale.US)
+        return sdf.format(java.util.Date(millis))
+    }
+
+    fun parseDateIsoToMillis(dateStr: String, fallbackMillis: Long = System.currentTimeMillis()): Long {
+        val clean = dateStr.trim()
+        if (clean.isBlank()) return fallbackMillis
+        return runCatching {
+            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            sdf.isLenient = false
+            val parsed = sdf.parse(clean) ?: return fallbackMillis
+            parsed.time + 12L * 3600L * 1000L
+        }.getOrDefault(fallbackMillis)
     }
 
     fun computeRoiBreakEven(
@@ -1390,7 +1684,332 @@ object PisoWifiPartnerHelper {
         }
         return trimmed.take(80)
     }
+
+    data class PartnerAreaAssignment(
+        val departmentId: String = "",
+        val branchId: String = "",
+        val branchName: String = "",
+        val assignedManagerEmail: String = "",
+        val assignedManagerName: String = ""
+    )
+
+    private fun areaTokenMatches(candidateArea: String, targetCityArea: String): Boolean {
+        val c = candidateArea.trim().lowercase()
+        val t = targetCityArea.trim().lowercase()
+        if (c.isBlank() || t.isBlank()) return false
+        return c == t || t.contains(c) || c.contains(t)
+    }
+
+    fun resolvePartnerAssignmentForArea(
+        cityArea: String,
+        partnerDepartments: List<PartnerDepartment>,
+        branches: List<Branch>,
+        partnerManagers: List<ManagerRecord> = emptyList()
+    ): PartnerAreaAssignment {
+        val cleanCity = cityArea.trim()
+        if (cleanCity.isBlank()) return PartnerAreaAssignment()
+
+        val activeDepts = partnerDepartments.filter { it.active }
+        val activeBranches = branches.filter { it.active }
+
+        val matchedDept = activeDepts.firstOrNull { dept ->
+            dept.coverageAreas.any { areaTokenMatches(it, cleanCity) } ||
+                areaTokenMatches(dept.branchName, cleanCity) ||
+                areaTokenMatches(dept.name, cleanCity)
+        }
+        val matchedBranch = if (matchedDept != null && matchedDept.branchId.isNotBlank()) {
+            activeBranches.firstOrNull { it.id == matchedDept.branchId }
+        } else {
+            activeBranches.firstOrNull { branch ->
+                areaTokenMatches(branch.cityArea, cleanCity) ||
+                    branch.coverageAreas.any { areaTokenMatches(it, cleanCity) }
+            }
+        }
+        val deptViaBranch = if (matchedDept == null && matchedBranch != null) {
+            activeDepts.firstOrNull { dept ->
+                dept.branchId == matchedBranch.id ||
+                    dept.coverageAreas.any { areaTokenMatches(it, matchedBranch.cityArea) }
+            }
+        } else {
+            matchedDept
+        }
+
+        val resolvedMgrEmail = deptViaBranch?.managerEmails?.firstOrNull { it.isNotBlank() }?.trim()?.lowercase()
+            ?: matchedBranch?.partnerManagerEmails?.firstOrNull { it.isNotBlank() }?.trim()?.lowercase()
+            ?: ""
+        val resolvedMgrName = if (resolvedMgrEmail.isNotBlank()) {
+            partnerManagers.firstOrNull { it.email.equals(resolvedMgrEmail, ignoreCase = true) }?.displayName?.ifBlank { resolvedMgrEmail }
+                ?: resolvedMgrEmail.substringBefore("@")
+        } else {
+            ""
+        }
+        return PartnerAreaAssignment(
+            departmentId = deptViaBranch?.id.orEmpty(),
+            branchId = matchedBranch?.id ?: deptViaBranch?.branchId.orEmpty(),
+            branchName = matchedBranch?.name ?: deptViaBranch?.branchName.orEmpty(),
+            assignedManagerEmail = resolvedMgrEmail,
+            assignedManagerName = resolvedMgrName
+        )
+    }
+
+    fun doesPartnerManagerOwnPartner(
+        managerEmail: String,
+        isAdmin: Boolean,
+        partner: PisoWifiPartner,
+        partnerDepartments: List<PartnerDepartment>,
+        branches: List<Branch>
+    ): Boolean {
+        if (isAdmin) return true
+        val normEmail = managerEmail.trim().lowercase()
+        if (normEmail.isBlank()) return false
+
+        val assignedEmail = partner.assignedManagerEmail.trim().lowercase()
+        if (assignedEmail.isNotBlank()) {
+            return assignedEmail == normEmail
+        }
+
+        if (partner.departmentId.isNotBlank()) {
+            val dept = partnerDepartments.firstOrNull { it.id == partner.departmentId }
+            if (dept != null) {
+                return dept.managerEmails.any { it.trim().lowercase() == normEmail }
+            }
+        }
+
+        if (partner.branchId.isNotBlank()) {
+            val branch = branches.firstOrNull { it.id == partner.branchId }
+            if (branch != null && branch.partnerManagerEmails.any { it.trim().lowercase() == normEmail }) {
+                return true
+            }
+            val linkedDept = partnerDepartments.firstOrNull { it.branchId == partner.branchId }
+            if (linkedDept != null && linkedDept.managerEmails.any { it.trim().lowercase() == normEmail }) {
+                return true
+            }
+        }
+
+        if (partner.cityArea.isNotBlank()) {
+            val matchingDepts = partnerDepartments.filter { dept ->
+                dept.active && (
+                    dept.coverageAreas.any { areaTokenMatches(it, partner.cityArea) } ||
+                        areaTokenMatches(dept.branchName, partner.cityArea)
+                    )
+            }
+            if (matchingDepts.isNotEmpty()) {
+                return matchingDepts.any { dept -> dept.managerEmails.any { it.trim().lowercase() == normEmail } }
+            }
+            val matchingBranches = branches.filter { branch ->
+                branch.active && (
+                    areaTokenMatches(branch.cityArea, partner.cityArea) ||
+                        branch.coverageAreas.any { areaTokenMatches(it, partner.cityArea) }
+                    )
+            }
+            if (matchingBranches.isNotEmpty()) {
+                return matchingBranches.any { branch ->
+                    branch.partnerManagerEmails.any { it.trim().lowercase() == normEmail }
+                }
+            }
+        }
+        return false
+    }
+
+    fun filterPartnersForPartnerManager(
+        managerEmail: String,
+        isAdmin: Boolean,
+        partners: List<PisoWifiPartner>,
+        partnerDepartments: List<PartnerDepartment>,
+        branches: List<Branch>
+    ): List<PisoWifiPartner> {
+        if (isAdmin) return partners
+        return partners.filter {
+            doesPartnerManagerOwnPartner(
+                managerEmail = managerEmail,
+                isAdmin = false,
+                partner = it,
+                partnerDepartments = partnerDepartments,
+                branches = branches
+            )
+        }
+    }
 }
+
+@Keep
+@IgnoreExtraProperties
+data class VisitorSession(
+    @DocumentId val id: String = "",
+    val sessionId: String = "",
+    val visitorUid: String = "",
+    val visitorName: String = "",
+    val visitorRole: String = "GUEST",
+    val platform: String = "WEB",
+    val surface: String = "STOREFRONT",
+    val activeTab: String = "",
+    val cityArea: String = "",
+    val language: String = "en",
+    val status: String = "ONLINE",
+    val deviceSummary: String = "",
+    val startedAtMillis: Long = 0L,
+    val lastSeenAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+object VisitorMonitorHelper {
+    const val ONLINE_WINDOW_MILLIS = 90_000L
+    const val IDLE_WINDOW_MILLIS = 5 * 60_000L
+
+    data class VisitorSummary(
+        val liveTotal: Int = 0,
+        val onlineCount: Int = 0,
+        val idleCount: Int = 0,
+        val offlineCount: Int = 0,
+        val webCount: Int = 0,
+        val androidCount: Int = 0,
+        val windowsCount: Int = 0,
+        val guestCount: Int = 0,
+        val customerCount: Int = 0,
+        val techCount: Int = 0,
+        val managerCount: Int = 0,
+        val adminCount: Int = 0,
+        val topSurfaces: List<Pair<String, Int>> = emptyList()
+    )
+
+    fun effectiveState(session: VisitorSession, nowMillis: Long = System.currentTimeMillis()): String {
+        if (session.status.equals("OFFLINE", ignoreCase = true)) return "OFFLINE"
+        val lastSeen = if (session.lastSeenAtMillis > 0L) {
+            session.lastSeenAtMillis
+        } else {
+            (session.updatedAt?.seconds ?: session.createdAt?.seconds ?: 0L) * 1000L
+        }
+        if (lastSeen <= 0L) return if (session.status.equals("IDLE", ignoreCase = true)) "IDLE" else "ONLINE"
+        val age = (nowMillis - lastSeen).coerceAtLeast(0L)
+        return when {
+            age > IDLE_WINDOW_MILLIS -> "OFFLINE"
+            session.status.equals("IDLE", ignoreCase = true) || age > ONLINE_WINDOW_MILLIS -> "IDLE"
+            else -> "ONLINE"
+        }
+    }
+
+    fun summarize(sessions: List<VisitorSession>, nowMillis: Long = System.currentTimeMillis()): VisitorSummary {
+        var onlineCount = 0
+        var idleCount = 0
+        var offlineCount = 0
+        var webCount = 0
+        var androidCount = 0
+        var windowsCount = 0
+        var guestCount = 0
+        var customerCount = 0
+        var techCount = 0
+        var managerCount = 0
+        var adminCount = 0
+        val surfaceCounts = linkedMapOf<String, Int>()
+
+        sessions.forEach { s ->
+            val state = effectiveState(s, nowMillis)
+            if (state == "OFFLINE") {
+                offlineCount++
+                return@forEach
+            }
+            if (state == "IDLE") idleCount++ else onlineCount++
+
+            when (s.platform.uppercase()) {
+                "WEB" -> webCount++
+                "ANDROID" -> androidCount++
+                "WINDOWS" -> windowsCount++
+            }
+            when (s.visitorRole.uppercase()) {
+                "GUEST" -> guestCount++
+                "CUSTOMER" -> customerCount++
+                "TECHNICIAN" -> techCount++
+                "MANAGER", "PARTNER_COLLECTOR" -> managerCount++
+                "ADMIN", "CO_ADMIN" -> adminCount++
+            }
+            val surfaceLabel = formatSurfaceLabel(s.surface, s.activeTab)
+            surfaceCounts[surfaceLabel] = (surfaceCounts[surfaceLabel] ?: 0) + 1
+        }
+
+        val topSurfaces = surfaceCounts.entries
+            .sortedByDescending { it.value }
+            .take(5)
+            .map { it.key to it.value }
+
+        return VisitorSummary(
+            liveTotal = onlineCount + idleCount,
+            onlineCount = onlineCount,
+            idleCount = idleCount,
+            offlineCount = offlineCount,
+            webCount = webCount,
+            androidCount = androidCount,
+            windowsCount = windowsCount,
+            guestCount = guestCount,
+            customerCount = customerCount,
+            techCount = techCount,
+            managerCount = managerCount,
+            adminCount = adminCount,
+            topSurfaces = topSurfaces
+        )
+    }
+
+    fun filterSessions(
+        sessions: List<VisitorSession>,
+        filter: String = "ALL_LIVE",
+        includeOffline: Boolean = false,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<VisitorSession> {
+        val normFilter = filter.trim().uppercase()
+        return sessions
+            .filter { s ->
+                val state = effectiveState(s, nowMillis)
+                if (!includeOffline && state == "OFFLINE") return@filter false
+                when (normFilter) {
+                    "WEB", "ANDROID", "WINDOWS" -> s.platform.equals(normFilter, ignoreCase = true)
+                    "GUESTS" -> s.visitorRole.equals("GUEST", ignoreCase = true)
+                    "SIGNED_IN" -> !s.visitorRole.equals("GUEST", ignoreCase = true)
+                    else -> true
+                }
+            }
+            .sortedWith(
+                compareBy<VisitorSession>(
+                    {
+                        when (effectiveState(it, nowMillis)) {
+                            "ONLINE" -> 0
+                            "IDLE" -> 1
+                            else -> 2
+                        }
+                    },
+                    { -it.lastSeenAtMillis }
+                )
+            )
+    }
+
+    fun formatSurfaceLabel(surface: String, activeTab: String = ""): String {
+        val cleanTab = activeTab.trim()
+        val cleanSurface = surface.trim().ifBlank { "APP" }
+        val base = when (cleanSurface.uppercase()) {
+            "STOREFRONT" -> "Public Storefront"
+            "AUTH" -> "Sign-In"
+            "CUSTOMER_WORKSPACE" -> "Customer Hub"
+            "TECHNICIAN_WORKSPACE" -> "Technician Hub"
+            "MANAGER_WORKSPACE" -> "Operations Mgr"
+            "PARTNER_MANAGER_WORKSPACE" -> "Partner Mgr"
+            "PARTNER_COLLECTOR_WORKSPACE" -> "Collector"
+            "ADMIN_DASHBOARD" -> "Admin Hub"
+            "JOB_DETAIL" -> "Job Detail"
+            else -> cleanSurface.replace("_", " ")
+        }
+        return if (cleanTab.isNotBlank()) "$base • $cleanTab" else base
+    }
+
+    fun formatRelativeLastSeen(lastSeenAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+        if (lastSeenAtMillis <= 0L) return "Unknown"
+        val diffSec = ((nowMillis - lastSeenAtMillis) / 1000L).coerceAtLeast(0L)
+        return when {
+            diffSec < 15L -> "Just now"
+            diffSec < 60L -> "${diffSec}s ago"
+            diffSec < 3600L -> "${diffSec / 60L}m ago"
+            else -> "${diffSec / 3600L}h ago"
+        }
+    }
+}
+
 
 
 

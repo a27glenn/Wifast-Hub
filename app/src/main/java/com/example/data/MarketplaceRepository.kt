@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import com.example.R
 import com.example.model.*
+import com.example.util.CityDepartmentRouter
 import com.example.util.CommissionCalculator
 import com.example.util.CurrencyFormatter
 import com.example.util.OperationType
@@ -112,6 +113,15 @@ class MarketplaceRepository(
         val docId = RepairCategories.normalizeEmailId(clean)
         return observeDoc("co_admins/$docId") {
             it.toObject(CoAdminRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+    }
+
+    fun observeMyCollectorRecord(email: String): Flow<PartnerCollector?> {
+        val clean = email.trim()
+        if (clean.isBlank()) return flowOf(null)
+        val docId = RepairCategories.normalizeEmailId(clean)
+        return observeDoc("partner_collectors/$docId") {
+            it.toObject(PartnerCollector::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
     }
 
@@ -391,6 +401,9 @@ class MarketplaceRepository(
     fun observeCoAdmins(): Flow<List<CoAdminRecord>> =
         observeQuery("co_admins") { db.collection("co_admins") }
 
+    fun observeVisitorSessions(): Flow<List<VisitorSession>> =
+        observeQuery("visitor_sessions") { db.collection("visitor_sessions") }
+
     // --- CROSS-ROLE MESSAGING STREAMS ---
     fun observeParticipantConversations(uid: String): Flow<List<DirectConversation>> =
         observeQuery("conversations") {
@@ -487,6 +500,17 @@ class MarketplaceRepository(
     fun observeAllPartnerPayouts(): Flow<List<PartnerPayout>> =
         observeQuery("partner_payouts") { db.collection("partner_payouts") }
 
+    fun observePartnerCollectors(): Flow<List<PartnerCollector>> =
+        observeQuery("partner_collectors") { db.collection("partner_collectors") }
+
+    fun observeAllPartnerCollections(): Flow<List<PartnerCollectionRecord>> =
+        observeQuery("partner_collections") { db.collection("partner_collections") }
+
+    fun observeMyPartnerCollections(uid: String): Flow<List<PartnerCollectionRecord>> =
+        observeQuery("partner_collections") {
+            db.collection("partner_collections").whereEqualTo("customerUid", uid)
+        }
+
     // --- MUTATIONS ---
     suspend fun ensureUserProfile(
         uid: String,
@@ -534,6 +558,21 @@ class MarketplaceRepository(
             }.getOrDefault(false)
         } else {
             false
+        }
+        if (emailId.isNotBlank()) {
+            runCatching {
+                val colRef = db.collection("partner_collectors").document(emailId)
+                val colSnap = colRef.get().await()
+                val colActive = colSnap.exists() && colSnap.getString("status") == "ACTIVE"
+                if (colActive && colSnap.getString("uid").isNullOrBlank()) {
+                    colRef.update(
+                        mapOf(
+                            "uid" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
         }
         val docRef = db.collection("users").document(uid)
         val existing = docRef.get().await()
@@ -888,6 +927,34 @@ class MarketplaceRepository(
                 }
             }
 
+            val allDepts = runCatching {
+                db.collection("departments").get().await().documents.mapNotNull { doc ->
+                    doc.toObject(Department::class.java)?.copy(id = doc.id)
+                }
+            }.getOrDefault(emptyList())
+            val allBranches = runCatching {
+                db.collection("branches").get().await().documents.mapNotNull { doc ->
+                    doc.toObject(Branch::class.java)?.copy(id = doc.id)
+                }
+            }.getOrDefault(emptyList())
+            val allManagers = runCatching {
+                db.collection("managers")
+                    .whereEqualTo("status", ManagerStatus.ACTIVE.name)
+                    .get()
+                    .await()
+                    .documents
+                    .mapNotNull { doc -> doc.toObject(ManagerRecord::class.java)?.copy(id = doc.id) }
+            }.getOrDefault(emptyList())
+
+            val resolution = CityDepartmentRouter.resolveDepartmentAndBranchForRepair(
+                cityArea = cityArea,
+                fullAddress = fullAddress,
+                category = category,
+                departments = allDepts,
+                branches = allBranches,
+                explicitDepartmentId = departmentId
+            )
+
             val codeNum = Random.nextInt(1000, 9999)
             val jobCode = "WF-2026-$codeNum"
             val jobPayload = mutableMapOf<String, Any>(
@@ -906,7 +973,8 @@ class MarketplaceRepository(
                 "requestedTechnicianName" to "",
                 "managerApprovalStatus" to "NONE",
                 "assignedByManagerId" to "",
-                "departmentId" to departmentId.trim().take(128),
+                "departmentId" to resolution.departmentId.trim().take(128),
+                "branchId" to resolution.branchId.trim().take(128),
                 "activeQuotationId" to "",
                 "quotedLaborCentavos" to 0L,
                 "quotedPartsCentavos" to 0L,
@@ -940,16 +1008,13 @@ class MarketplaceRepository(
                 jobPayload["customerLongitude"] = customerLongitude.coerceIn(-180.0, 180.0)
             }
 
-            val activeManagerUids = runCatching {
-                db.collection("managers")
-                    .whereEqualTo("status", ManagerStatus.ACTIVE.name)
-                    .get()
-                    .await()
-                    .documents
-                    .mapNotNull { it.getString("uid")?.takeIf { mUid -> mUid.isNotBlank() && mUid != uid } }
-                    .distinct()
-                    .take(20)
-            }.getOrDefault(emptyList())
+            val activeManagerUids = CityDepartmentRouter.resolveManagerRecipientUids(
+                departmentId = resolution.departmentId,
+                department = resolution.department,
+                departments = allDepts,
+                managers = allManagers,
+                excludeUid = uid
+            )
 
             val batch = db.batch()
             batch.set(jobRef, jobPayload)
@@ -1038,16 +1103,25 @@ class MarketplaceRepository(
             require(job.status == JobStatus.OPEN.name) { "Job is no longer open for acceptance." }
             require(job.technicianId.isBlank()) { "A technician is already assigned to this job." }
             val safeTechName = techName.trim().ifBlank { "Technician" }.take(80)
-            val activeManagerUids = runCatching {
+            val allDepts = runCatching {
+                db.collection("departments").get().await().documents.mapNotNull { doc ->
+                    doc.toObject(Department::class.java)?.copy(id = doc.id)
+                }
+            }.getOrDefault(emptyList())
+            val allManagers = runCatching {
                 db.collection("managers")
                     .whereEqualTo("status", ManagerStatus.ACTIVE.name)
                     .get()
                     .await()
                     .documents
-                    .mapNotNull { it.getString("uid")?.takeIf { mUid -> mUid.isNotBlank() && mUid != uid } }
-                    .distinct()
-                    .take(20)
+                    .mapNotNull { doc -> doc.toObject(ManagerRecord::class.java)?.copy(id = doc.id) }
             }.getOrDefault(emptyList())
+            val activeManagerUids = CityDepartmentRouter.resolveManagerRecipientUids(
+                departmentId = job.departmentId,
+                departments = allDepts,
+                managers = allManagers,
+                excludeUid = uid
+            )
 
             val batch = db.batch()
             val jobRef = db.collection("repair_jobs").document(job.id)
@@ -1100,20 +1174,22 @@ class MarketplaceRepository(
         return runFirestoreWrite(OperationType.UPDATE, "repair_jobs/${job.id}") {
             require(job.technicianId == uid) { "Only the assigned technician can update this job." }
             val current = JobStatus.fromRaw(job.status)
-            val allowed = WorkflowEngine.allowedNextStatusesForTechnician(current)
+            val allowed = WorkflowEngine.allowedNextStatusesForTechnician(current, job.paymentStatus)
             require(nextStatus in allowed || nextStatus == current) {
                 "Invalid workflow transition from ${current.label} to ${nextStatus.label}."
             }
             val batch = db.batch()
             val jobRef = db.collection("repair_jobs").document(job.id)
-            batch.update(
-                jobRef,
-                mapOf(
-                    "status" to nextStatus.name,
-                    "latestNotes" to notes.trim().ifBlank { "Status updated to ${nextStatus.label}." }.take(1000),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val jobUpdates = mutableMapOf<String, Any>(
+                "status" to nextStatus.name,
+                "latestNotes" to notes.trim().ifBlank { "Status updated to ${nextStatus.label}." }.take(1000),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (nextStatus == JobStatus.COMPLETED) {
+                jobUpdates["completedAtMillis"] = System.currentTimeMillis()
+                jobUpdates["warrantyDays"] = job.warrantyDays.coerceAtLeast(30L)
+            }
+            batch.update(jobRef, jobUpdates)
             if (nextStatus == JobStatus.COMPLETED && job.quotedTotalCentavos > 0L) {
                 val ledgerRef = db.collection("commission_ledger").document(job.id)
                 if (!ledgerRef.get().await().exists()) {
@@ -1273,7 +1349,7 @@ class MarketplaceRepository(
         preferredSchedule: String,
         rescheduledByCustomer: Boolean,
         remarks: String
-    ): Result<Unit> {
+    ): Result<Boolean> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         return runFirestoreWrite(OperationType.UPDATE, "repair_jobs/${job.id}") {
             require(job.technicianId == uid) { "Only the assigned technician can update schedule or remarks." }
@@ -1282,7 +1358,12 @@ class MarketplaceRepository(
                 "Cannot update schedule on a ${current.label.lowercase()} job order."
             }
             val cleanedRemarks = remarks.trim().take(500)
-            if (scheduleStatus == JobScheduleStatus.DELAYED || scheduleStatus == JobScheduleStatus.RESCHEDULED || rescheduledByCustomer) {
+            val returnToOpen = WorkflowEngine.shouldReturnJobToOpenOnScheduleChange(
+                isTechnicianActor = true,
+                scheduleStatus = scheduleStatus,
+                rescheduledByCustomer = rescheduledByCustomer
+            )
+            if (returnToOpen) {
                 require(cleanedRemarks.isNotEmpty()) {
                     "Please enter remarks explaining why the job order is ${scheduleStatus.label.lowercase()}."
                 }
@@ -1295,6 +1376,9 @@ class MarketplaceRepository(
                 if (cleanedRemarks.isNotBlank()) {
                     append(" — Remarks: ")
                     append(cleanedRemarks)
+                }
+                if (returnToOpen) {
+                    append(" • Returned to Open Jobs Board")
                 }
             }.take(1000)
 
@@ -1309,22 +1393,70 @@ class MarketplaceRepository(
             if (preferredDateMillis > 0L) {
                 updates["preferredDateMillis"] = preferredDateMillis
             }
+            if (returnToOpen) {
+                updates["status"] = JobStatus.OPEN.name
+                updates["technicianId"] = ""
+                updates["technicianName"] = ""
+                updates["requestedTechnicianId"] = ""
+                updates["requestedTechnicianName"] = ""
+                updates["managerApprovalStatus"] = "NONE"
+                updates["fieldTrackingStatus"] = FieldTrackingStatus.NONE.name
+                updates["fieldTrackingNote"] = ""
+                if (job.customerId.isNotBlank()) {
+                    updates["memberUids"] = listOf(job.customerId)
+                }
+            }
 
             val batch = db.batch()
             batch.update(db.collection("repair_jobs").document(job.id), updates)
-            batch.set(
-                db.collection("notifications").document(),
-                mapOf(
-                    "recipientId" to job.customerId,
-                    "title" to "${scheduleStatus.label}: ${job.jobCode}".take(120),
-                    "body" to summaryNote.take(400),
-                    "type" to "PROGRESS_UPDATE",
-                    "relatedJobId" to job.id,
-                    "read" to false,
-                    "createdAt" to FieldValue.serverTimestamp()
+            if (returnToOpen && job.customerId.isNotBlank()) {
+                batch.update(
+                    db.collection("repair_jobs")
+                        .document(job.id)
+                        .collection("private")
+                        .document("contact"),
+                    mapOf(
+                        "memberUids" to listOf(job.customerId),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            )
+            }
+            val notifType = if (returnToOpen) "NEW_JOB_OPEN" else "PROGRESS_UPDATE"
+            val notifTitle = if (returnToOpen) {
+                "${scheduleStatus.label} — Returned to Open Jobs (${job.jobCode})".take(120)
+            } else {
+                "${scheduleStatus.label}: ${job.jobCode}".take(120)
+            }
+            if (job.customerId.isNotBlank() && job.customerId != uid) {
+                batch.set(
+                    db.collection("notifications").document(),
+                    mapOf(
+                        "recipientId" to job.customerId,
+                        "title" to notifTitle,
+                        "body" to summaryNote.take(400),
+                        "type" to notifType,
+                        "relatedJobId" to job.id,
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if (returnToOpen && job.assignedByManagerId.isNotBlank() && job.assignedByManagerId != uid && job.assignedByManagerId != job.customerId) {
+                batch.set(
+                    db.collection("notifications").document(),
+                    mapOf(
+                        "recipientId" to job.assignedByManagerId,
+                        "title" to "${job.jobCode} returned to Open Jobs".take(120),
+                        "body" to summaryNote.take(400),
+                        "type" to "NEW_JOB_OPEN",
+                        "relatedJobId" to job.id,
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
             batch.commit().await()
+            returnToOpen
         }
     }
 
@@ -1559,10 +1691,18 @@ class MarketplaceRepository(
             val liveJobSnap = runCatching { jobRef.get().await() }.getOrNull()
             val liveQuotationSnap = runCatching { quotationRef.get().await() }.getOrNull()
             val currentQuoteApproval = liveQuotationSnap?.getString("approvalStatus") ?: quotation.approvalStatus
-            if (approve && currentQuoteApproval == QuotationStatus.APPROVED.name) {
+            val currentJobStatus = JobStatus.fromRaw(liveJobSnap?.getString("status") ?: job.status)
+            val jobAlreadyApprovedOrBeyond = currentJobStatus in listOf(
+                JobStatus.APPROVED,
+                JobStatus.IN_PROGRESS,
+                JobStatus.AWAITING_PARTS,
+                JobStatus.COMPLETED,
+                JobStatus.CUSTOMER_CONFIRMED,
+                JobStatus.CLOSED
+            )
+            if (approve && currentQuoteApproval == QuotationStatus.APPROVED.name && jobAlreadyApprovedOrBeyond) {
                 return@runFirestoreWrite
             }
-            val currentJobStatus = JobStatus.fromRaw(liveJobSnap?.getString("status") ?: job.status)
             val preserveAdvancedStatus = currentJobStatus in listOf(
                 JobStatus.IN_PROGRESS,
                 JobStatus.AWAITING_PARTS,
@@ -1572,6 +1712,26 @@ class MarketplaceRepository(
             )
 
             val batch = db.batch()
+            if (approve) {
+                val otherPendingQuotes = runCatching {
+                    jobRef.collection("quotations")
+                        .whereEqualTo("approvalStatus", QuotationStatus.PENDING.name)
+                        .get()
+                        .await()
+                        .documents
+                }.getOrDefault(emptyList())
+                otherPendingQuotes
+                    .filter { it.id != quotation.id }
+                    .forEach { staleDoc ->
+                        batch.update(
+                            staleDoc.reference,
+                            mapOf(
+                                "approvalStatus" to QuotationStatus.SUPERSEDED.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+            }
             batch.update(
                 quotationRef,
                 mapOf(
@@ -1585,18 +1745,19 @@ class MarketplaceRepository(
                 approve -> JobStatus.APPROVED.name
                 else -> JobStatus.INSPECTION.name
             }
-            batch.update(
-                jobRef,
-                mapOf(
-                    "status" to targetJobStatus,
-                    "latestNotes" to if (approve) {
-                        "Customer approved Quotation v${quotation.version}."
-                    } else {
-                        "Quotation v${quotation.version} rejected: ${rejectionReason.trim()}"
-                    },
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val jobUpdates = mutableMapOf<String, Any>(
+                "status" to targetJobStatus,
+                "latestNotes" to if (approve) {
+                    "Customer approved Quotation v${quotation.version}."
+                } else {
+                    "Quotation v${quotation.version} rejected: ${rejectionReason.trim()}"
+                },
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (approve) {
+                jobUpdates["activeQuotationId"] = quotation.id
+            }
+            batch.update(jobRef, jobUpdates)
             if (job.technicianId.isNotBlank()) {
                 batch.set(
                     db.collection("notifications").document(),
@@ -2190,7 +2351,7 @@ class MarketplaceRepository(
                 assertManagerDepartmentScope(
                     departmentId = job.departmentId,
                     category = job.category,
-                    techId = reqTechId,
+                    techId = "",
                     actorRole = actorRole
                 )
             }
@@ -2310,32 +2471,46 @@ class MarketplaceRepository(
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         return runFirestoreWrite(OperationType.UPDATE, "repair_jobs/${job.id}") {
             var resolvedDeptId = departmentId.trim().take(128)
-            if (resolvedDeptId.isBlank() && job.category.isNotBlank()) {
-                val callerEmail = auth.currentUser?.email.orEmpty().trim().lowercase()
+            var resolvedBranchId = job.branchId.trim().take(128)
+            if (resolvedDeptId.isBlank()) {
                 val allDepts = runCatching {
                     db.collection("departments").get().await().documents.mapNotNull { doc ->
                         doc.toObject(Department::class.java)?.copy(id = doc.id)
                     }
                 }.getOrDefault(emptyList())
-                val matchingDepts = allDepts.filter { dept ->
-                    dept.active && dept.serviceCategories.any { cat ->
-                        cat.equals("All", ignoreCase = true) || cat.equals(job.category, ignoreCase = true)
+                val allBranches = runCatching {
+                    db.collection("branches").get().await().documents.mapNotNull { doc ->
+                        doc.toObject(Branch::class.java)?.copy(id = doc.id)
                     }
+                }.getOrDefault(emptyList())
+                val resolution = CityDepartmentRouter.resolveDepartmentAndBranchForRepair(
+                    cityArea = job.cityArea,
+                    category = job.category,
+                    departments = allDepts,
+                    branches = allBranches
+                )
+                resolvedDeptId = resolution.departmentId.trim().take(128)
+                if (resolvedBranchId.isBlank()) {
+                    resolvedBranchId = resolution.branchId.trim().take(128)
                 }
-                resolvedDeptId = matchingDepts.firstOrNull { dept ->
-                    callerEmail.isNotBlank() && dept.managerEmails.any { it.trim().equals(callerEmail, ignoreCase = true) }
-                }?.id ?: matchingDepts.firstOrNull()?.id.orEmpty()
             }
             val safeAuditRole = if (actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) UserRole.ADMIN.name else UserRole.MANAGER.name
+            val openUpdates = mutableMapOf<String, Any>(
+                "status" to JobStatus.OPEN.name,
+                "departmentId" to resolvedDeptId,
+                "requestedTechnicianId" to "",
+                "requestedTechnicianName" to "",
+                "managerApprovalStatus" to "NONE",
+                "latestNotes" to "Reviewed by $managerName and opened for technician claims.".take(1000),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (resolvedBranchId.isNotBlank()) {
+                openUpdates["branchId"] = resolvedBranchId
+            }
             val batch = db.batch()
             batch.update(
                 db.collection("repair_jobs").document(job.id),
-                mapOf(
-                    "status" to JobStatus.OPEN.name,
-                    "departmentId" to resolvedDeptId,
-                    "latestNotes" to "Reviewed by $managerName and opened for technician claims.".take(1000),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+                openUpdates
             )
             batch.set(
                 db.collection("notifications").document(),
@@ -2385,6 +2560,29 @@ class MarketplaceRepository(
             require(deviceModel.trim().isNotEmpty()) { "Device model cannot be blank." }
             require(problemDescription.trim().length >= 5) { "Problem description must be at least 5 characters." }
             require(cityArea.trim().length >= 2) { "City / Area is required." }
+            var finalDeptId = departmentId.trim().take(128)
+            var finalBranchId = job.branchId.trim().take(128)
+            if (finalDeptId.isBlank()) {
+                val allDepts = runCatching {
+                    db.collection("departments").get().await().documents.mapNotNull { doc ->
+                        doc.toObject(Department::class.java)?.copy(id = doc.id)
+                    }
+                }.getOrDefault(emptyList())
+                val allBranches = runCatching {
+                    db.collection("branches").get().await().documents.mapNotNull { doc ->
+                        doc.toObject(Branch::class.java)?.copy(id = doc.id)
+                    }
+                }.getOrDefault(emptyList())
+                val res = CityDepartmentRouter.resolveDepartmentAndBranchForRepair(
+                    cityArea = cityArea,
+                    category = job.category,
+                    departments = allDepts,
+                    branches = allBranches
+                )
+                finalDeptId = res.departmentId.trim().take(128)
+                if (finalBranchId.isBlank()) finalBranchId = res.branchId.trim().take(128)
+            }
+            val safeAuditRole = if (actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) UserRole.ADMIN.name else UserRole.MANAGER.name
             val updates = mutableMapOf<String, Any>(
                 "deviceModel" to deviceModel.trim().take(120),
                 "problemDescription" to problemDescription.trim().take(1500),
@@ -2392,10 +2590,13 @@ class MarketplaceRepository(
                 "preferredSchedule" to preferredSchedule.trim().ifBlank { job.preferredSchedule }.take(120),
                 "scheduleStatus" to scheduleStatus.name,
                 "scheduleRemarks" to scheduleRemarks.trim().take(500),
-                "departmentId" to departmentId.trim().take(128),
+                "departmentId" to finalDeptId,
                 "latestNotes" to latestNotes.trim().ifBlank { "Updated by $actorName." }.take(1000),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (finalBranchId.isNotBlank()) {
+                updates["branchId"] = finalBranchId
+            }
             if (preferredDateMillis > 0L) {
                 updates["preferredDateMillis"] = preferredDateMillis
             }
@@ -2406,7 +2607,7 @@ class MarketplaceRepository(
                 mapOf(
                     "actorId" to uid,
                     "actorName" to actorName.ifBlank { "Manager" }.take(80),
-                    "actorRole" to actorRole.name,
+                    "actorRole" to safeAuditRole,
                     "action" to "JOB_EDITED_BY_MANAGER",
                     "targetType" to "JOB",
                     "targetId" to job.id,
@@ -2483,6 +2684,152 @@ class MarketplaceRepository(
                     "targetType" to "JOB",
                     "targetId" to job.id,
                     "summary" to "${job.jobCode} -> ${newStatus.label}: ${notes.trim()}".take(500),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+        }
+    }
+
+    suspend fun adminApproveJobRequest(
+        job: RepairJob,
+        adminName: String,
+        notes: String = ""
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runFirestoreWrite(OperationType.UPDATE, "repair_jobs/${job.id}") {
+            val currentStatus = JobStatus.fromRaw(job.status)
+            require(
+                currentStatus !in listOf(
+                    JobStatus.COMPLETED,
+                    JobStatus.CUSTOMER_CONFIRMED,
+                    JobStatus.CLOSED,
+                    JobStatus.CANCELLED
+                )
+            ) {
+                "Cannot approve a job that is already ${currentStatus.label}."
+            }
+            val safeAdminName = adminName.trim().ifBlank { "Admin" }.take(80)
+            val promotedClaim = job.requestedTechnicianId.isNotBlank() && job.technicianId.isBlank()
+            val effectiveTechId = job.technicianId.ifBlank { job.requestedTechnicianId }.trim()
+            val effectiveTechName = job.technicianName.ifBlank {
+                if (promotedClaim) job.requestedTechnicianName.ifBlank { "Technician" } else ""
+            }.trim()
+            val members = listOf(job.customerId, effectiveTechId)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(2)
+            val approvalNote = notes.trim().ifBlank {
+                if (promotedClaim) {
+                    "Approved by Admin ($safeAdminName): request approved and $effectiveTechName assigned."
+                } else {
+                    "Approved by Admin ($safeAdminName)."
+                }
+            }.take(1000)
+
+            val jobRef = db.collection("repair_jobs").document(job.id)
+            val jobUpdates = mutableMapOf<String, Any>(
+                "status" to JobStatus.APPROVED.name,
+                "managerApprovalStatus" to "APPROVED",
+                "assignedByManagerId" to uid,
+                "latestNotes" to approvalNote,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (promotedClaim) {
+                jobUpdates["technicianId"] = effectiveTechId
+                jobUpdates["technicianName"] = effectiveTechName.take(80)
+                jobUpdates["requestedTechnicianId"] = ""
+                jobUpdates["requestedTechnicianName"] = ""
+                if (members.isNotEmpty()) {
+                    jobUpdates["memberUids"] = members
+                }
+            }
+            val batch = db.batch()
+            batch.update(jobRef, jobUpdates)
+
+            if (promotedClaim && members.isNotEmpty()) {
+                val contactRef = jobRef.collection("private").document("contact")
+                if (runCatching { contactRef.get().await().exists() }.getOrDefault(false)) {
+                    batch.update(
+                        contactRef,
+                        mapOf("memberUids" to members, "updatedAt" to FieldValue.serverTimestamp())
+                    )
+                }
+            }
+
+            val pendingQuotes = runCatching {
+                jobRef.collection("quotations")
+                    .whereEqualTo("approvalStatus", QuotationStatus.PENDING.name)
+                    .get()
+                    .await()
+                    .documents
+            }.getOrDefault(emptyList())
+            pendingQuotes.forEach { qDoc ->
+                batch.update(
+                    qDoc.reference,
+                    mapOf(
+                        "approvalStatus" to QuotationStatus.APPROVED.name,
+                        "rejectionReason" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            if (job.customerId.isNotBlank()) {
+                batch.set(
+                    db.collection("notifications").document(),
+                    mapOf(
+                        "recipientId" to job.customerId,
+                        "title" to "Job Request Approved (${job.jobCode})".take(120),
+                        "body" to "Administrator $safeAdminName approved your ${job.category} request.".take(400),
+                        "type" to "JOB_APPROVED",
+                        "relatedJobId" to job.id,
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if (effectiveTechId.isNotBlank()) {
+                batch.set(
+                    db.collection("notifications").document(),
+                    mapOf(
+                        "recipientId" to effectiveTechId,
+                        "title" to "Job Approved (${job.jobCode})".take(120),
+                        "body" to "Administrator $safeAdminName approved job ${job.jobCode} (${job.category} in ${job.cityArea}).".take(400),
+                        "type" to if (promotedClaim) "TECH_ASSIGNED" else "JOB_APPROVED",
+                        "relatedJobId" to job.id,
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (promotedClaim) {
+                    batch.set(
+                        db.collection("push_outbox").document(),
+                        mapOf(
+                            "targetUid" to effectiveTechId,
+                            "senderUid" to uid,
+                            "title" to "Job Approved (${job.jobCode})".take(120),
+                            "body" to "Administrator $safeAdminName approved your claim on ${job.category} in ${job.cityArea}.".take(400),
+                            "eventType" to "TECH_JOB_ASSIGNED",
+                            "relatedId" to job.id,
+                            "status" to "QUEUED",
+                            "channel" to "FCM",
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            batch.set(
+                db.collection("audit_logs").document(),
+                mapOf(
+                    "actorId" to uid,
+                    "actorName" to safeAdminName,
+                    "actorRole" to UserRole.ADMIN.name,
+                    "action" to "ADMIN_JOB_APPROVED",
+                    "targetType" to "JOB",
+                    "targetId" to job.id,
+                    "summary" to "Admin approved ${job.jobCode} (${currentStatus.name} -> APPROVED)".take(500),
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -3478,7 +3825,7 @@ class MarketplaceRepository(
         }
     }
 
-    // --- DEPARTMENTS CRUD (MANAGERS + TECHNICIANS PER DEPARTMENT, EDITABLE) ---
+    // --- DEPARTMENTS CRUD (ADMIN / CO-ADMIN ONLY) ---
     suspend fun saveDepartment(
         deptId: String?,
         name: String,
@@ -3492,7 +3839,8 @@ class MarketplaceRepository(
         actorRole: UserRole,
         technicianIds: List<String> = emptyList(),
         technicianNames: Map<String, String> = emptyMap(),
-        maxTechnicians: Long = 10L
+        maxTechnicians: Long = 10L,
+        serviceAreas: List<String> = emptyList()
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         val cleanName = name.trim()
@@ -3502,6 +3850,9 @@ class MarketplaceRepository(
             db.collection("departments").document(deptId)
         }
         return runFirestoreWrite(OperationType.UPDATE, docRef.path) {
+            require(actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) {
+                "Only Admin or Co-Admin can create or update Departments."
+            }
             require(cleanName.length in 2..80) { "Department name must be 2 to 80 characters." }
             val safeMax = maxManagers.coerceIn(2L, 20L)
             val safeMaxTechs = maxTechnicians.coerceIn(1L, 50L)
@@ -3513,6 +3864,7 @@ class MarketplaceRepository(
             require(cleanTechIds.size <= safeMaxTechs.toInt()) {
                 "Assigned technicians (${cleanTechIds.size}) exceed max slots ($safeMaxTechs). Increase Max Technicians first."
             }
+            val cleanAreas = serviceAreas.map { it.trim().take(80) }.filter { it.isNotBlank() }.distinct().take(30)
             val safeNames = cleanEmails.associateWith { em ->
                 managerNames[em]?.trim()?.take(80)?.ifBlank { em.substringBefore("@") } ?: em.substringBefore("@")
             }
@@ -3528,6 +3880,7 @@ class MarketplaceRepository(
                         "name" to cleanName,
                         "description" to description.trim().take(300),
                         "serviceCategories" to serviceCategories.distinct().take(25),
+                        "serviceAreas" to cleanAreas,
                         "managerEmails" to cleanEmails,
                         "managerNames" to safeNames,
                         "maxManagers" to safeMax,
@@ -3547,6 +3900,7 @@ class MarketplaceRepository(
                         "name" to cleanName,
                         "description" to description.trim().take(300),
                         "serviceCategories" to serviceCategories.distinct().take(25),
+                        "serviceAreas" to cleanAreas,
                         "managerEmails" to cleanEmails,
                         "managerNames" to safeNames,
                         "maxManagers" to safeMax,
@@ -3563,7 +3917,7 @@ class MarketplaceRepository(
                 db.collection("audit_logs").document(),
                 mapOf(
                     "actorId" to uid,
-                    "actorName" to actorName.ifBlank { "Staff" }.take(80),
+                    "actorName" to actorName.ifBlank { "Admin" }.take(80),
                     "actorRole" to actorRole.name,
                     "action" to if (existing.exists()) "DEPARTMENT_UPDATED" else "DEPARTMENT_CREATED",
                     "targetType" to "DEPARTMENT",
@@ -3583,13 +3937,16 @@ class MarketplaceRepository(
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         return runFirestoreWrite(OperationType.DELETE, "departments/${department.id}") {
+            require(actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) {
+                "Only Admin or Co-Admin can delete Departments."
+            }
             val batch = db.batch()
             batch.delete(db.collection("departments").document(department.id))
             batch.set(
                 db.collection("audit_logs").document(),
                 mapOf(
                     "actorId" to uid,
-                    "actorName" to actorName.ifBlank { "Staff" }.take(80),
+                    "actorName" to actorName.ifBlank { "Admin" }.take(80),
                     "actorRole" to actorRole.name,
                     "action" to "DEPARTMENT_DELETED",
                     "targetType" to "DEPARTMENT",
@@ -4705,6 +5062,25 @@ class MarketplaceRepository(
             require(fullAddress.trim().length >= 3) { "Complete address is required." }
             require(contactPhone.trim().length >= 5) { "Contact phone number is required." }
 
+            val allDepts = runCatching {
+                db.collection("departments").get().await().documents.mapNotNull { doc ->
+                    doc.toObject(Department::class.java)?.copy(id = doc.id)
+                }
+            }.getOrDefault(emptyList())
+            val allBranches = runCatching {
+                db.collection("branches").get().await().documents.mapNotNull { doc ->
+                    doc.toObject(Branch::class.java)?.copy(id = doc.id)
+                }
+            }.getOrDefault(emptyList())
+            val resolution = CityDepartmentRouter.resolveDepartmentAndBranchForRepair(
+                cityArea = cityArea,
+                fullAddress = fullAddress,
+                category = category,
+                departments = allDepts,
+                branches = allBranches,
+                explicitDepartmentId = departmentId
+            )
+
             val codeNum = Random.nextInt(1000, 9999)
             val jobCode = "WF-2026-$codeNum"
             val customerLabel = customer.displayName.ifBlank { "Customer" }.take(80)
@@ -4725,7 +5101,8 @@ class MarketplaceRepository(
                 "managerApprovalStatus" to "NONE",
                 "assignedByManagerId" to "",
                 "createdByManagerId" to uid,
-                "departmentId" to departmentId.trim().take(128),
+                "departmentId" to resolution.departmentId.trim().take(128),
+                "branchId" to resolution.branchId.trim().take(128),
                 "activeQuotationId" to "",
                 "quotedLaborCentavos" to 0L,
                 "quotedPartsCentavos" to 0L,
@@ -5089,7 +5466,8 @@ class MarketplaceRepository(
         phone: String,
         active: Boolean,
         actorName: String,
-        actorRole: UserRole = UserRole.MANAGER
+        actorRole: UserRole = UserRole.ADMIN,
+        partnerManagerEmails: List<String> = emptyList()
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         val docRef = if (existingBranchId.isNotBlank()) {
@@ -5098,6 +5476,9 @@ class MarketplaceRepository(
             db.collection("branches").document()
         }
         return runFirestoreWrite(if (existingBranchId.isNotBlank()) OperationType.UPDATE else OperationType.CREATE, docRef.path) {
+            require(actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) {
+                "Only Admin or Co-Admin can create or update Branches & Area Coverage."
+            }
             val cleanName = name.trim().take(80)
             val cleanCity = cityArea.trim().take(80)
             require(cleanName.length >= 2) { "Branch name must be at least 2 characters." }
@@ -5106,10 +5487,12 @@ class MarketplaceRepository(
                 .filter { it.isNotBlank() }
                 .distinctBy { it.lowercase() }
                 .take(25)
+            val cleanPartnerMgrs = partnerManagerEmails.map { it.trim().lowercase() }.filter { it.contains("@") }.distinct().take(20)
             val payload = mutableMapOf<String, Any>(
                 "name" to cleanName,
                 "cityArea" to cleanCity,
                 "coverageAreas" to cleanCoverage,
+                "partnerManagerEmails" to cleanPartnerMgrs,
                 "address" to address.trim().take(200),
                 "phone" to phone.trim().take(30),
                 "active" to active,
@@ -5125,9 +5508,12 @@ class MarketplaceRepository(
         }
     }
 
-    suspend fun deleteBranch(branchId: String): Result<Unit> {
+    suspend fun deleteBranch(branchId: String, actorRole: UserRole = UserRole.ADMIN): Result<Unit> {
         if (branchId.isBlank()) return Result.failure(IllegalArgumentException("Missing branch ID"))
         return runFirestoreWrite(OperationType.DELETE, "branches/$branchId") {
+            require(actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) {
+                "Only Admin or Co-Admin can delete Branches."
+            }
             db.collection("branches").document(branchId).delete().await()
         }
     }
@@ -5139,7 +5525,10 @@ class MarketplaceRepository(
         machineSerials: List<String>,
         requestedSharePercent: Double,
         machineCostCentavos: Long,
-        acceptAgreement: Boolean
+        acceptAgreement: Boolean,
+        partnerDepartments: List<PartnerDepartment> = emptyList(),
+        branches: List<Branch> = emptyList(),
+        partnerManagers: List<ManagerRecord> = emptyList()
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         return runFirestoreWrite(OperationType.CREATE, "pisowifi_partners/$uid") {
@@ -5154,6 +5543,12 @@ class MarketplaceRepository(
             val qrList = serials.map { serial ->
                 PisoWifiPartnerHelper.buildMaintenanceQrPayload(partnerCode, serial, cityArea = cleanCity)
             }
+            val areaMatch = PisoWifiPartnerHelper.resolvePartnerAssignmentForArea(
+                cityArea = cleanCity,
+                partnerDepartments = partnerDepartments,
+                branches = branches,
+                partnerManagers = partnerManagers
+            )
             val nowMs = System.currentTimeMillis()
             db.collection("pisowifi_partners").document(uid).set(
                 mapOf(
@@ -5161,7 +5556,11 @@ class MarketplaceRepository(
                     "customerUid" to uid,
                     "customerName" to customerName.trim().ifBlank { "WiFast Partner" }.take(80),
                     "cityArea" to cleanCity,
-                    "departmentId" to "",
+                    "branchId" to areaMatch.branchId,
+                    "branchName" to areaMatch.branchName,
+                    "departmentId" to areaMatch.departmentId,
+                    "assignedManagerEmail" to areaMatch.assignedManagerEmail,
+                    "assignedManagerName" to areaMatch.assignedManagerName,
                     "machineCount" to safeMachines,
                     "machineSerials" to serials,
                     "qrMachines" to qrList,
@@ -5241,11 +5640,17 @@ class MarketplaceRepository(
         description: String = "",
         managerEmails: List<String> = emptyList(),
         active: Boolean = true,
-        actorName: String = "Partner Manager",
-        actorRole: UserRole = UserRole.MANAGER
+        actorName: String = "Admin",
+        actorRole: UserRole = UserRole.ADMIN,
+        coverageAreas: List<String> = emptyList(),
+        branchId: String = "",
+        branchName: String = ""
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         return runFirestoreWrite(OperationType.UPDATE, "partner_departments/${deptId.ifBlank { "new" }}") {
+            require(actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) {
+                "Only Admin or Co-Admin can create or update Partner Departments & Area Coverage."
+            }
             val cleanName = name.trim().take(80)
             require(cleanName.length >= 2) { "Partner department name must be at least 2 characters." }
             val ref = if (deptId.isNotBlank()) {
@@ -5254,11 +5659,14 @@ class MarketplaceRepository(
                 db.collection("partner_departments").document()
             }
             val existing = if (deptId.isNotBlank()) runCatching { ref.get().await() }.getOrNull() else null
-            val safeRole = if (actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) UserRole.ADMIN.name else UserRole.MANAGER.name
             val emails = managerEmails.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+            val cleanAreas = coverageAreas.map { it.trim().take(80) }.filter { it.isNotBlank() }.distinct().take(30)
             val payload = mutableMapOf<String, Any>(
                 "name" to cleanName,
                 "description" to description.trim().take(240),
+                "branchId" to branchId.trim().take(128),
+                "branchName" to branchName.trim().take(80),
+                "coverageAreas" to cleanAreas,
                 "managerEmails" to emails,
                 "active" to active,
                 "updatedBy" to uid,
@@ -5276,12 +5684,95 @@ class MarketplaceRepository(
                 db.collection("audit_logs").document(),
                 mapOf(
                     "actorId" to uid,
-                    "actorName" to actorName.ifBlank { safeRole }.take(80),
-                    "actorRole" to safeRole,
+                    "actorName" to actorName.ifBlank { "Admin" }.take(80),
+                    "actorRole" to actorRole.name,
                     "action" to "PARTNER_DEPARTMENT_SAVED",
                     "targetType" to "PARTNER_DEPARTMENT",
                     "targetId" to ref.id,
-                    "summary" to "Saved partner department $cleanName".take(500),
+                    "summary" to "Saved partner department $cleanName (areas=${cleanAreas.joinToString(", ")})".take(500),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+        }
+    }
+
+    suspend fun adminSegregatePisoWifiPartner(
+        partner: PisoWifiPartner,
+        assignedManagerEmail: String,
+        assignedManagerName: String,
+        assignedManagerUid: String = "",
+        branchId: String = "",
+        branchName: String = "",
+        departmentId: String = "",
+        cityArea: String = "",
+        actorName: String = "Admin",
+        actorRole: UserRole = UserRole.ADMIN
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runFirestoreWrite(OperationType.UPDATE, "pisowifi_partners/${partner.id}") {
+            require(actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) {
+                "Only Admin or Co-Admin can segregate PisoWiFi Partners."
+            }
+            val cleanMgrEmail = assignedManagerEmail.trim().lowercase()
+            val cleanMgrName = assignedManagerName.trim().ifBlank {
+                cleanMgrEmail.substringBefore("@").ifBlank { "Unassigned" }
+            }.take(80)
+            val cleanCity = cityArea.trim().ifBlank { partner.cityArea }.take(80)
+            val cleanBranchId = branchId.trim().take(128)
+            val cleanBranchName = branchName.trim().take(80)
+            val cleanDeptId = departmentId.trim().take(128)
+            val targetCustomerUid = partner.customerUid.ifBlank { partner.id }
+
+            val batch = db.batch()
+            batch.update(
+                db.collection("pisowifi_partners").document(partner.id),
+                mapOf(
+                    "assignedManagerEmail" to cleanMgrEmail,
+                    "assignedManagerName" to cleanMgrName,
+                    "branchId" to cleanBranchId,
+                    "branchName" to cleanBranchName,
+                    "departmentId" to cleanDeptId,
+                    "cityArea" to cleanCity,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                db.collection("audit_logs").document(),
+                mapOf(
+                    "actorId" to uid,
+                    "actorName" to actorName.ifBlank { "Admin" }.take(80),
+                    "actorRole" to actorRole.name,
+                    "action" to "PARTNER_SEGREGATED",
+                    "targetType" to "PISOWIFI_PARTNER",
+                    "targetId" to partner.id,
+                    "summary" to "Segregated ${partner.partnerCode} to Manager ${cleanMgrEmail.ifBlank { "Unassigned" }} • Branch ${cleanBranchName.ifBlank { cleanCity }}".take(500),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (assignedManagerUid.isNotBlank()) {
+                batch.set(
+                    db.collection("notifications").document(),
+                    mapOf(
+                        "recipientId" to assignedManagerUid,
+                        "title" to "Partner Assigned: ${partner.partnerCode}".take(120),
+                        "body" to "$actorName assigned PisoWiFi Partner ${partner.customerName.ifBlank { partner.partnerCode }} (${cleanBranchName.ifBlank { cleanCity }}) to your area.".take(400),
+                        "type" to "PARTNER_ASSIGNED",
+                        "relatedJobId" to "",
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.set(
+                db.collection("notifications").document(),
+                mapOf(
+                    "recipientId" to targetCustomerUid,
+                    "title" to "Partner Manager & Branch Updated".take(120),
+                    "body" to "Your PisoWiFi Partner account (${partner.partnerCode}) is now under ${cleanBranchName.ifBlank { cleanCity }} • Manager: $cleanMgrName.".take(400),
+                    "type" to "PARTNER_ASSIGNED",
+                    "relatedJobId" to "",
+                    "read" to false,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -5304,7 +5795,11 @@ class MarketplaceRepository(
         minRatingForAutoPayout: Double = 4.2,
         notes: String = "",
         actorName: String = "Partner Manager",
-        actorRole: UserRole = UserRole.MANAGER
+        actorRole: UserRole = UserRole.MANAGER,
+        branchId: String = "",
+        branchName: String = "",
+        assignedManagerEmail: String = "",
+        assignedManagerName: String = ""
     ): Result<String> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         val targetUid = ownerUid.trim()
@@ -5320,6 +5815,17 @@ class MarketplaceRepository(
             val safeCycle = if (paymentCycle in listOf("WEEKLY", "BIWEEKLY", "MONTHLY")) paymentCycle else "MONTHLY"
             val serial = "$code-M01"
             val qrPayload = PisoWifiPartnerHelper.buildMaintenanceQrPayload(code, serial, cityArea = cleanCity)
+            val callerEmail = auth.currentUser?.email.orEmpty().trim().lowercase()
+            val resolvedAssignedEmail = if (safeRole == UserRole.ADMIN.name) {
+                assignedManagerEmail.trim().lowercase()
+            } else {
+                assignedManagerEmail.trim().lowercase().ifBlank { callerEmail }
+            }
+            val resolvedAssignedName = if (resolvedAssignedEmail.isNotBlank()) {
+                assignedManagerName.trim().ifBlank { actorName }.take(80)
+            } else {
+                ""
+            }
 
             val payload = mutableMapOf<String, Any>(
                 "partnerId" to targetUid,
@@ -5328,7 +5834,11 @@ class MarketplaceRepository(
                 "customerEmail" to ownerEmail.trim().take(120),
                 "partnerCode" to code,
                 "cityArea" to cleanCity,
+                "branchId" to branchId.trim().take(128),
+                "branchName" to branchName.trim().take(80),
                 "departmentId" to departmentId.trim().take(80),
+                "assignedManagerEmail" to resolvedAssignedEmail,
+                "assignedManagerName" to resolvedAssignedName,
                 "machineCount" to machineCount.coerceIn(1L, 100L),
                 "sharePercent" to clampedShare,
                 "baseServiceFeeCentavos" to baseServiceFeeCentavos.coerceAtLeast(0L),
@@ -5393,19 +5903,30 @@ class MarketplaceRepository(
         amountCentavos: Long,
         description: String = "PisoWiFi Coin/Voucher Sales",
         activeUsersCount: Long = 0L,
+        billsCentavos: Long = 0L,
+        sharePercentOverride: Double? = null,
+        logDateMillis: Long = System.currentTimeMillis(),
         actorName: String = "Partner Manager"
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         return runFirestoreWrite(OperationType.CREATE, "partner_sales_logs") {
             require(amountCentavos > 0L) { "Sales amount must be greater than ₱0.00." }
+            val bills = billsCentavos.coerceAtLeast(0L)
+            val safeDateMs = if (logDateMillis > 0L) logDateMillis else System.currentTimeMillis()
             val targetCustomerUid = partner.customerUid.ifBlank { partner.id }
-            val sharePct = partner.sharePercent.coerceIn(5.0, 95.0)
-            val earnedDelta = kotlin.math.round((amountCentavos * sharePct) / 100.0).toLong()
+            val sharePct = (sharePercentOverride ?: partner.sharePercent).coerceIn(5.0, 95.0)
+            val breakdown = PisoWifiPartnerHelper.computeCollectionBreakdown(
+                grossSalesCentavos = amountCentavos,
+                billsCentavos = bills,
+                sharePercent = sharePct
+            )
+            val earnedDelta = breakdown.customerShareCentavos
             val newSales = partner.totalSalesCentavos + amountCentavos
             val newEarned = partner.totalShareCentavos + earnedDelta
             val newLiability = partner.liabilityBalanceCentavos + earnedDelta
             val nextTier = PisoWifiPartnerHelper.computeTier(newSales)
             val highRisk = newLiability >= partner.highRiskThresholdCentavos.coerceAtLeast(10_000L)
+            val dateLabel = PisoWifiPartnerHelper.formatShortDate(safeDateMs)
 
             val logRef = db.collection("partner_sales_logs").document()
             val batch = db.batch()
@@ -5416,9 +5937,13 @@ class MarketplaceRepository(
                     "customerUid" to targetCustomerUid,
                     "partnerCode" to partner.partnerCode,
                     "departmentId" to partner.departmentId,
+                    "entryType" to "SALES_LOG",
                     "grossSalesCentavos" to amountCentavos,
+                    "billsCentavos" to bills,
+                    "sharePercent" to sharePct,
                     "shareEarnedCentavos" to earnedDelta,
                     "activeUsersCount" to activeUsersCount.coerceAtLeast(0L),
+                    "logDateMillis" to safeDateMs,
                     "notes" to description.trim().ifBlank { "Sales Log" }.take(240),
                     "description" to description.trim().ifBlank { "Sales Log" }.take(240),
                     "recordedByUid" to uid,
@@ -5432,9 +5957,24 @@ class MarketplaceRepository(
                     "totalSalesCentavos" to newSales,
                     "totalShareCentavos" to newEarned,
                     "liabilityBalanceCentavos" to newLiability,
+                    "lastShareAmountCentavos" to earnedDelta,
+                    "lastSharePercent" to sharePct,
+                    "lastShareDateMillis" to safeDateMs,
                     "tier" to nextTier,
                     "highRiskStatus" to highRisk,
                     "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                db.collection("notifications").document(),
+                mapOf(
+                    "recipientId" to targetCustomerUid,
+                    "title" to "Partner Share Logged (${partner.partnerCode})".take(120),
+                    "body" to "Gross ₱${String.format(java.util.Locale.US, "%.2f", amountCentavos / 100.0)} logged for $dateLabel. Your ${sharePct.toInt()}% share: ₱${String.format(java.util.Locale.US, "%.2f", earnedDelta / 100.0)}.".take(400),
+                    "type" to "PARTNER_SALES_LOG",
+                    "relatedJobId" to "",
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
                 )
             )
             if (highRisk) {
@@ -5465,6 +6005,7 @@ class MarketplaceRepository(
         minRatingForAutoPayout: Double,
         status: String,
         departmentId: String,
+        effectiveDateMillis: Long = System.currentTimeMillis(),
         actorName: String = "Partner Manager",
         actorRole: UserRole = UserRole.MANAGER
     ): Result<Unit> {
@@ -5476,21 +6017,61 @@ class MarketplaceRepository(
             val nextMinRating = minRatingForAutoPayout.coerceIn(1.0, 5.0)
             val safeStatus = if (status in listOf("PENDING", "ACTIVE", "SUSPENDED")) status else partner.status
             val safeCycle = if (paymentCycle in listOf("WEEKLY", "BIWEEKLY", "MONTHLY")) paymentCycle else "MONTHLY"
+            val clampedShare = sharePercent.coerceIn(5.0, 95.0)
+            val safeDateMs = if (effectiveDateMillis > 0L) effectiveDateMillis else System.currentTimeMillis()
+            val dateLabel = PisoWifiPartnerHelper.formatShortDate(safeDateMs)
+            val targetCustomerUid = partner.customerUid.ifBlank { partner.id }
 
+            val safeDeptId = if (safeRole == UserRole.ADMIN.name) departmentId.trim().take(80) else partner.departmentId
             val batch = db.batch()
             batch.update(
                 db.collection("pisowifi_partners").document(partner.id),
                 mapOf(
-                    "sharePercent" to sharePercent.coerceIn(5.0, 95.0),
+                    "sharePercent" to clampedShare,
+                    "lastSharePercent" to clampedShare,
+                    "lastShareDateMillis" to safeDateMs,
                     "baseServiceFeeCentavos" to baseServiceFeeCentavos.coerceAtLeast(0L),
                     "paymentCycle" to safeCycle,
                     "highRiskThresholdCentavos" to nextThreshold,
                     "autoPayoutMilestoneCentavos" to nextMilestone,
                     "autoPayoutMinRating" to nextMinRating,
                     "status" to safeStatus,
-                    "departmentId" to departmentId.trim().take(80),
+                    "departmentId" to safeDeptId,
                     "highRiskStatus" to (partner.liabilityBalanceCentavos >= nextThreshold),
                     "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                db.collection("partner_sales_logs").document(),
+                mapOf(
+                    "partnerId" to partner.id,
+                    "customerUid" to targetCustomerUid,
+                    "partnerCode" to partner.partnerCode,
+                    "departmentId" to departmentId.trim().take(80),
+                    "entryType" to "RATE_UPDATE",
+                    "grossSalesCentavos" to 0L,
+                    "billsCentavos" to 0L,
+                    "sharePercent" to clampedShare,
+                    "shareEarnedCentavos" to 0L,
+                    "activeUsersCount" to 0L,
+                    "logDateMillis" to safeDateMs,
+                    "notes" to "Share rate updated to ${clampedShare.toInt()}% effective $dateLabel",
+                    "description" to "Share rate updated to ${clampedShare.toInt()}% effective $dateLabel",
+                    "recordedByUid" to uid,
+                    "recordedByName" to actorName.ifBlank { safeRole }.take(80),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                db.collection("notifications").document(),
+                mapOf(
+                    "recipientId" to targetCustomerUid,
+                    "title" to "Partner Share Rate Updated (${partner.partnerCode})".take(120),
+                    "body" to "$actorName updated your partner share to ${clampedShare.toInt()}% effective $dateLabel.".take(400),
+                    "type" to "PARTNER_RATE_UPDATED",
+                    "relatedJobId" to "",
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
                 )
             )
             batch.set(
@@ -5502,7 +6083,7 @@ class MarketplaceRepository(
                     "action" to "PARTNER_CONFIG_UPDATED",
                     "targetType" to "PISOWIFI_PARTNER",
                     "targetId" to partner.id,
-                    "summary" to "Updated financial config for ${partner.partnerCode}".take(500),
+                    "summary" to "Updated financial config for ${partner.partnerCode} (${clampedShare.toInt()}% effective $dateLabel)".take(500),
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -5516,12 +6097,16 @@ class MarketplaceRepository(
         method: String = "GCash / Bank Transfer",
         referenceNumber: String = "",
         notes: String = "",
+        paidAtMillis: Long = System.currentTimeMillis(),
         actorName: String = "Partner Manager",
-        actorRole: UserRole = UserRole.MANAGER
+        actorRole: UserRole = UserRole.MANAGER,
+        grossSalesCentavos: Long = 0L
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         return runFirestoreWrite(OperationType.CREATE, "partner_payouts") {
             require(amountCentavos > 0L) { "Payout amount must be greater than ₱0.00." }
+            val safeDateMs = if (paidAtMillis > 0L) paidAtMillis else System.currentTimeMillis()
+            val dateLabel = PisoWifiPartnerHelper.formatShortDate(safeDateMs)
             val targetCustomerUid = partner.customerUid.ifBlank { partner.id }
             val targetName = partner.customerName.ifBlank { partner.partnerCode }
             val curLiability = partner.liabilityBalanceCentavos.coerceAtLeast(0L)
@@ -5530,6 +6115,12 @@ class MarketplaceRepository(
             val newPaidOut = partner.totalPaidOutCentavos + applied
             val safeRole = if (actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) UserRole.ADMIN.name else UserRole.MANAGER.name
             val safeRef = referenceNumber.trim().ifBlank { "WFP-PAY-${System.currentTimeMillis() % 1_000_000}" }.take(80)
+            val pct = partner.sharePercent.coerceIn(5.0, 95.0)
+            val resolvedGross = PisoWifiPartnerHelper.resolvePayoutGrossCentavos(
+                amountCentavos = applied,
+                sharePercent = pct,
+                explicitGrossCentavos = grossSalesCentavos
+            )
 
             val payoutRef = db.collection("partner_payouts").document()
             val batch = db.batch()
@@ -5541,7 +6132,10 @@ class MarketplaceRepository(
                     "partnerCode" to partner.partnerCode,
                     "partnerName" to targetName,
                     "departmentId" to partner.departmentId,
+                    "grossSalesCentavos" to resolvedGross,
                     "amountCentavos" to applied,
+                    "sharePercent" to pct,
+                    "paidAtMillis" to safeDateMs,
                     "method" to method.trim().ifBlank { "GCash" }.take(60),
                     "referenceNumber" to safeRef,
                     "notes" to notes.trim().take(300),
@@ -5558,6 +6152,9 @@ class MarketplaceRepository(
                 mapOf(
                     "liabilityBalanceCentavos" to newLiability,
                     "totalPaidOutCentavos" to newPaidOut,
+                    "lastShareAmountCentavos" to applied,
+                    "lastSharePercent" to pct,
+                    "lastShareDateMillis" to safeDateMs,
                     "highRiskStatus" to (newLiability >= partner.highRiskThresholdCentavos.coerceAtLeast(10_000L)),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -5566,8 +6163,8 @@ class MarketplaceRepository(
                 db.collection("notifications").document(),
                 mapOf(
                     "recipientId" to targetCustomerUid,
-                    "title" to "Partner Payout Sent (${partner.partnerCode})".take(120),
-                    "body" to "₱${String.format(java.util.Locale.US, "%.2f", applied / 100.0)} payout via $method processed by $actorName.".take(400),
+                    "title" to "Partner Share Payout Sent (${partner.partnerCode})".take(120),
+                    "body" to "Gross ₱${String.format(java.util.Locale.US, "%.2f", resolvedGross / 100.0)} • Shared ₱${String.format(java.util.Locale.US, "%.2f", applied / 100.0)} (${pct.toInt()}%) sent via $method on $dateLabel by $actorName.".take(400),
                     "type" to "PARTNER_PAYOUT_PAID",
                     "relatedJobId" to "",
                     "read" to false,
@@ -5583,11 +6180,675 @@ class MarketplaceRepository(
                     "action" to "PARTNER_PAYOUT_PROCESSED",
                     "targetType" to "PARTNER_PAYOUT",
                     "targetId" to payoutRef.id,
-                    "summary" to "Paid ₱${String.format(java.util.Locale.US, "%.2f", applied / 100.0)} to ${partner.partnerCode}".take(500),
+                    "summary" to "Paid ₱${String.format(java.util.Locale.US, "%.2f", applied / 100.0)} (Gross ₱${String.format(java.util.Locale.US, "%.2f", resolvedGross / 100.0)}) to ${partner.partnerCode} on $dateLabel".take(500),
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
             batch.commit().await()
+        }
+    }
+
+    suspend fun savePartnerCollector(
+        collectorEmail: String,
+        displayName: String,
+        phone: String = "",
+        managerEmail: String,
+        slotNumber: Int = 1,
+        departmentId: String = "",
+        status: String = "ACTIVE",
+        notes: String = "",
+        existingCollectorsForManager: List<PartnerCollector> = emptyList(),
+        actorName: String = "Partner Manager",
+        actorRole: UserRole = UserRole.MANAGER
+    ): Result<String> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val cleanColEmail = collectorEmail.trim().lowercase()
+        val cleanMgrEmail = managerEmail.trim().lowercase()
+        return runFirestoreWrite(OperationType.CREATE, "partner_collectors") {
+            require(cleanColEmail.contains("@") && cleanColEmail.length >= 5) { "Valid collector Google email is required." }
+            require(cleanMgrEmail.contains("@")) { "Partner Manager email is required." }
+            val cleanName = displayName.trim().take(80)
+            require(cleanName.length >= 2) { "Collector name must be at least 2 characters." }
+
+            val colId = RepairCategories.normalizeEmailId(cleanColEmail)
+            val existing = existingCollectorsForManager.firstOrNull {
+                it.id == colId || it.resolvedEmail.equals(cleanColEmail, ignoreCase = true)
+            }
+            val safeSlot = existing?.slotNumber?.toInt()?.coerceIn(1, 2) ?: slotNumber.coerceIn(1, 2)
+            if (existing == null) {
+                val activeForMgr = existingCollectorsForManager.filter {
+                    it.managerEmail.equals(cleanMgrEmail, ignoreCase = true)
+                }
+                require(activeForMgr.size < PisoWifiPartnerHelper.MAX_COLLECTORS_PER_PARTNER_MANAGER) {
+                    "Maximum 2 dedicated collectors allowed per Partner Manager."
+                }
+                val takenSlots = activeForMgr.map { it.slotNumber.toInt() }.toSet()
+                require(safeSlot !in takenSlots) {
+                    "Collector Slot $safeSlot is already occupied. Choose the open slot or edit the existing collector."
+                }
+            }
+
+            val mgrKey = cleanMgrEmail.replace(Regex("[^a-z0-9_-]"), "_")
+            val slotId = "${mgrKey}_slot_$safeSlot"
+            val colRef = db.collection("partner_collectors").document(colId)
+            val slotRef = db.collection("partner_collector_slots").document(slotId)
+            val prevSnap = runCatching { colRef.get().await() }.getOrNull()
+            val safeRole = if (actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) UserRole.ADMIN.name else UserRole.MANAGER.name
+            val isAdminActor = safeRole == UserRole.ADMIN.name
+            val prevStatus = prevSnap?.getString("status").orEmpty().ifBlank { existing?.status.orEmpty() }
+            val safeStatus = PisoWifiPartnerHelper.resolveCollectorSaveStatus(
+                requestedStatus = status,
+                isAdmin = isAdminActor,
+                existingStatus = prevStatus
+            )
+
+            val resolvedManagerUid = prevSnap?.getString("managerUid")?.ifBlank { uid }
+                ?: existing?.managerUid?.ifBlank { uid }
+                ?: uid
+            val resolvedCreatedBy = prevSnap?.getString("createdBy")?.ifBlank { uid }
+                ?: existing?.createdBy?.ifBlank { uid }
+                ?: uid
+
+            val payload = mutableMapOf<String, Any>(
+                "collectorEmail" to cleanColEmail,
+                "displayName" to cleanName,
+                "phone" to phone.trim().take(30),
+                "managerEmail" to cleanMgrEmail,
+                "managerUid" to resolvedManagerUid,
+                "managerName" to (prevSnap?.getString("managerName")?.ifBlank { actorName } ?: actorName).ifBlank { "Partner Manager" }.take(80),
+                "slotNumber" to safeSlot,
+                "departmentId" to departmentId.trim().take(128),
+                "status" to safeStatus,
+                "notes" to notes.trim().take(300),
+                "createdBy" to resolvedCreatedBy,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (prevSnap != null && prevSnap.exists()) {
+                payload["createdAt"] = prevSnap.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+                payload["uid"] = prevSnap.getString("uid").orEmpty()
+            } else {
+                payload["createdAt"] = FieldValue.serverTimestamp()
+                payload["uid"] = ""
+            }
+
+            val batch = db.batch()
+            batch.set(
+                slotRef,
+                mapOf(
+                    "managerEmail" to cleanMgrEmail,
+                    "slotNumber" to safeSlot,
+                    "collectorEmail" to cleanColEmail,
+                    "collectorId" to colId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(colRef, payload)
+            batch.set(
+                db.collection("audit_logs").document(),
+                mapOf(
+                    "actorId" to uid,
+                    "actorName" to actorName.ifBlank { safeRole }.take(80),
+                    "actorRole" to safeRole,
+                    "action" to if (safeStatus == "PENDING" && !isAdminActor) "PARTNER_COLLECTOR_HIRED_PENDING" else "PARTNER_COLLECTOR_SAVED",
+                    "targetType" to "PARTNER_COLLECTOR",
+                    "targetId" to colId,
+                    "summary" to "${if (safeStatus == "PENDING") "Submitted collector hire (pending approval)" else "Saved collector"} $cleanName ($cleanColEmail) to Slot $safeSlot for $cleanMgrEmail [$safeStatus]".take(500),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (!isAdminActor && safeStatus == "PENDING") {
+                val adminDocs = runCatching {
+                    db.collection("users")
+                        .whereIn("role", listOf(UserRole.ADMIN.name, UserRole.CO_ADMIN.name))
+                        .get()
+                        .await()
+                        .documents
+                }.getOrDefault(emptyList())
+                adminDocs
+                    .map { it.id }
+                    .filter { it.isNotBlank() && it != uid }
+                    .distinct()
+                    .take(10)
+                    .forEach { adminUid ->
+                        batch.set(
+                            db.collection("notifications").document(),
+                            mapOf(
+                                "recipientId" to adminUid,
+                                "title" to "Collector Hire Pending Approval: $cleanName".take(120),
+                                "body" to "${actorName.ifBlank { cleanMgrEmail }} hired $cleanName ($cleanColEmail, Slot $safeSlot). Review in Admin > Managers & Team.".take(400),
+                                "type" to "PARTNER_COLLECTOR_PENDING",
+                                "relatedJobId" to "",
+                                "read" to false,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+            }
+            batch.commit().await()
+            colId
+        }
+    }
+
+    suspend fun adminReviewPartnerCollector(
+        collector: PartnerCollector,
+        newStatus: String = "ACTIVE",
+        actorName: String = "Admin",
+        actorRole: UserRole = UserRole.ADMIN
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runFirestoreWrite(OperationType.UPDATE, "partner_collectors/${collector.id}") {
+            require(collector.id.isNotBlank()) { "Collector record missing." }
+            val validStatuses = setOf("PENDING", "ACTIVE", "SUSPENDED", "REJECTED")
+            val requestedUpper = newStatus.trim().uppercase()
+            val targetStatus = if (requestedUpper in validStatuses) requestedUpper else "ACTIVE"
+            val safeRole = if (actorRole == UserRole.CO_ADMIN) UserRole.CO_ADMIN.name else UserRole.ADMIN.name
+            val colName = collector.displayName.ifBlank { collector.resolvedEmail.ifBlank { "Collector" } }.take(80)
+
+            val batch = db.batch()
+            batch.update(
+                db.collection("partner_collectors").document(collector.id),
+                mapOf(
+                    "status" to targetStatus,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                db.collection("audit_logs").document(),
+                mapOf(
+                    "actorId" to uid,
+                    "actorName" to actorName.ifBlank { "Admin" }.take(80),
+                    "actorRole" to safeRole,
+                    "action" to if (targetStatus == "ACTIVE") "PARTNER_COLLECTOR_APPROVED" else "PARTNER_COLLECTOR_$targetStatus",
+                    "targetType" to "PARTNER_COLLECTOR",
+                    "targetId" to collector.id,
+                    "summary" to "Admin set collector $colName (${collector.resolvedEmail.ifBlank { collector.id }}) to $targetStatus".take(500),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val notifyType = if (targetStatus == "ACTIVE") "PARTNER_COLLECTOR_APPROVED" else "PARTNER_COLLECTOR_REJECTED"
+            val statusLabel = if (targetStatus == "ACTIVE") "Approved" else targetStatus
+            if (collector.managerUid.isNotBlank()) {
+                batch.set(
+                    db.collection("notifications").document(),
+                    mapOf(
+                        "recipientId" to collector.managerUid,
+                        "title" to "Collector $statusLabel: $colName".take(120),
+                        "body" to "$actorName set your Slot ${collector.slotNumber.coerceIn(1L, 2L)} collector $colName to $targetStatus.".take(400),
+                        "type" to notifyType,
+                        "relatedJobId" to "",
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if (collector.uid.isNotBlank()) {
+                batch.set(
+                    db.collection("notifications").document(),
+                    mapOf(
+                        "recipientId" to collector.uid,
+                        "title" to "Collector Account $statusLabel".take(120),
+                        "body" to if (targetStatus == "ACTIVE") {
+                            "Your Partner Collector role (Slot ${collector.slotNumber.coerceIn(1L, 2L)}) was approved by $actorName. Sign in again or switch workspace to access your collector tasks.".take(400)
+                        } else {
+                            "Your Partner Collector status was updated to $targetStatus by $actorName.".take(400)
+                        },
+                        "type" to notifyType,
+                        "relatedJobId" to "",
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+        }
+    }
+
+    suspend fun deletePartnerCollector(
+        collector: PartnerCollector,
+        actorName: String = "Partner Manager",
+        actorRole: UserRole = UserRole.MANAGER
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runFirestoreWrite(OperationType.DELETE, "partner_collectors/${collector.id}") {
+            val mgrKey = collector.managerEmail.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_")
+            val slotId = "${mgrKey}_slot_${collector.slotNumber.coerceIn(1L, 2L)}"
+            val safeRole = if (actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) UserRole.ADMIN.name else UserRole.MANAGER.name
+            val batch = db.batch()
+            batch.delete(db.collection("partner_collectors").document(collector.id))
+            batch.delete(db.collection("partner_collector_slots").document(slotId))
+            batch.set(
+                db.collection("audit_logs").document(),
+                mapOf(
+                    "actorId" to uid,
+                    "actorName" to actorName.ifBlank { safeRole }.take(80),
+                    "actorRole" to safeRole,
+                    "action" to "PARTNER_COLLECTOR_REMOVED",
+                    "targetType" to "PARTNER_COLLECTOR",
+                    "targetId" to collector.id,
+                    "summary" to "Removed collector ${collector.displayName.ifBlank { collector.resolvedEmail }}".take(500),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+        }
+    }
+
+    suspend fun schedulePartnerCollection(
+        partner: PisoWifiPartner,
+        collector: PartnerCollector,
+        scheduledDateMillis: Long,
+        notes: String = "",
+        managerEmail: String = "",
+        actorName: String = "Partner Manager",
+        actorRole: UserRole = UserRole.MANAGER
+    ): Result<String> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runFirestoreWrite(OperationType.CREATE, "partner_collections") {
+            require(scheduledDateMillis > 0L) { "Select a valid scheduled collection date." }
+            val colEmail = collector.resolvedEmail.trim().lowercase()
+            require(colEmail.contains("@")) { "Select a valid assigned collector." }
+            val cleanMgrEmail = managerEmail.trim().lowercase().ifBlank { collector.managerEmail.trim().lowercase() }
+            require(cleanMgrEmail.contains("@")) { "Partner Manager email missing." }
+            val targetCustomerUid = partner.customerUid.ifBlank { partner.id }
+            val pct = partner.sharePercent.coerceIn(5.0, 95.0)
+            val dateLabel = PisoWifiPartnerHelper.formatShortDate(scheduledDateMillis)
+            val safeRole = if (actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) UserRole.ADMIN.name else UserRole.MANAGER.name
+            val colRef = db.collection("partner_collections").document()
+
+            val batch = db.batch()
+            batch.set(
+                colRef,
+                mapOf(
+                    "partnerId" to partner.id,
+                    "customerUid" to targetCustomerUid,
+                    "partnerCode" to partner.partnerCode,
+                    "partnerName" to partner.customerName.ifBlank { partner.partnerCode },
+                    "cityArea" to partner.cityArea,
+                    "departmentId" to partner.departmentId,
+                    "managerEmail" to cleanMgrEmail,
+                    "managerUid" to uid,
+                    "managerName" to actorName.ifBlank { "Partner Manager" }.take(80),
+                    "collectorUid" to collector.uid,
+                    "collectorEmail" to colEmail,
+                    "collectorName" to collector.displayName.ifBlank { colEmail }.take(80),
+                    "scheduledDateMillis" to scheduledDateMillis,
+                    "collectedDateMillis" to 0L,
+                    "grossSalesCentavos" to 0L,
+                    "billsCentavos" to 0L,
+                    "netCollectibleCentavos" to 0L,
+                    "sharePercent" to pct,
+                    "customerShareCentavos" to 0L,
+                    "companyShareCentavos" to 0L,
+                    "status" to "SCHEDULED",
+                    "notes" to notes.trim().ifBlank { "Scheduled coin collection for ${partner.partnerCode}" }.take(500),
+                    "createdByUid" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (collector.uid.isNotBlank()) {
+                batch.set(
+                    db.collection("notifications").document(),
+                    mapOf(
+                        "recipientId" to collector.uid,
+                        "title" to "New Coin Collection Schedule (${partner.partnerCode})".take(120),
+                        "body" to "Collect coins from ${partner.customerName.ifBlank { partner.partnerCode }} (${partner.cityArea.ifBlank { "Site" }}) on $dateLabel.".take(400),
+                        "type" to "COLLECTION_SCHEDULED",
+                        "relatedJobId" to "",
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.set(
+                db.collection("notifications").document(),
+                mapOf(
+                    "recipientId" to targetCustomerUid,
+                    "title" to "Coin Collection Scheduled (${partner.partnerCode})".take(120),
+                    "body" to "Collector ${collector.displayName.ifBlank { colEmail }} is scheduled to collect on $dateLabel.".take(400),
+                    "type" to "COLLECTION_SCHEDULED",
+                    "relatedJobId" to "",
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                db.collection("audit_logs").document(),
+                mapOf(
+                    "actorId" to uid,
+                    "actorName" to actorName.ifBlank { safeRole }.take(80),
+                    "actorRole" to safeRole,
+                    "action" to "PARTNER_COLLECTION_SCHEDULED",
+                    "targetType" to "PARTNER_COLLECTION",
+                    "targetId" to colRef.id,
+                    "summary" to "Scheduled ${collector.displayName.ifBlank { colEmail }} to collect ${partner.partnerCode} on $dateLabel".take(500),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            colRef.id
+        }
+    }
+
+    suspend fun submitCollectorCollectionReport(
+        partner: PisoWifiPartner,
+        scheduleRecord: PartnerCollectionRecord?,
+        scheduledDateMillis: Long,
+        collectedDateMillis: Long,
+        grossSalesCentavos: Long,
+        billsCentavos: Long,
+        sharePercentOverride: Double? = null,
+        notes: String = "",
+        collectorRecord: PartnerCollector?,
+        collectorName: String,
+        collectorEmail: String
+    ): Result<String> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runFirestoreWrite(OperationType.CREATE, "partner_collections") {
+            require(grossSalesCentavos > 0L) { "Gross sales / coins collected must be greater than ₱0.00." }
+            val bills = billsCentavos.coerceAtLeast(0L)
+            val pct = (sharePercentOverride ?: partner.sharePercent).coerceIn(5.0, 95.0)
+            val breakdown = PisoWifiPartnerHelper.computeCollectionBreakdown(
+                grossSalesCentavos = grossSalesCentavos,
+                billsCentavos = bills,
+                sharePercent = pct
+            )
+            val cleanCollectedMs = if (collectedDateMillis > 0L) collectedDateMillis else System.currentTimeMillis()
+            val cleanSchedMs = when {
+                scheduledDateMillis > 0L -> scheduledDateMillis
+                (scheduleRecord?.scheduledDateMillis ?: 0L) > 0L -> scheduleRecord!!.scheduledDateMillis
+                else -> cleanCollectedMs
+            }
+            val cleanColEmail = collectorEmail.trim().lowercase().ifBlank { collectorRecord?.resolvedEmail.orEmpty().trim().lowercase() }
+            val cleanMgrEmail = (scheduleRecord?.managerEmail?.ifBlank { null }
+                ?: collectorRecord?.managerEmail.orEmpty()).trim().lowercase()
+            val mgrUid = scheduleRecord?.managerUid?.ifBlank { null } ?: collectorRecord?.managerUid.orEmpty()
+            val cleanColName = collectorName.ifBlank { collectorRecord?.displayName?.ifBlank { cleanColEmail } ?: "Collector" }.take(80)
+            val targetCustomerUid = partner.customerUid.ifBlank { partner.id }
+            val dateLabel = PisoWifiPartnerHelper.formatShortDate(cleanCollectedMs)
+
+            val colRef = if (scheduleRecord?.id?.isNotBlank() == true) {
+                db.collection("partner_collections").document(scheduleRecord.id)
+            } else {
+                db.collection("partner_collections").document()
+            }
+            val logRef = db.collection("partner_sales_logs").document()
+
+            val newSales = partner.totalSalesCentavos + grossSalesCentavos
+            val newEarned = partner.totalShareCentavos + breakdown.customerShareCentavos
+            val newLiability = partner.liabilityBalanceCentavos + breakdown.customerShareCentavos
+            val nextTier = PisoWifiPartnerHelper.computeTier(newSales)
+            val highRisk = newLiability >= partner.highRiskThresholdCentavos.coerceAtLeast(10_000L)
+
+            val batch = db.batch()
+            val colPayload = mutableMapOf<String, Any>(
+                "partnerId" to partner.id,
+                "customerUid" to targetCustomerUid,
+                "partnerCode" to partner.partnerCode,
+                "partnerName" to partner.customerName.ifBlank { partner.partnerCode },
+                "cityArea" to partner.cityArea,
+                "departmentId" to partner.departmentId,
+                "managerEmail" to cleanMgrEmail,
+                "managerUid" to mgrUid,
+                "collectorUid" to uid,
+                "collectorEmail" to cleanColEmail,
+                "collectorName" to cleanColName,
+                "scheduledDateMillis" to cleanSchedMs,
+                "collectedDateMillis" to cleanCollectedMs,
+                "grossSalesCentavos" to grossSalesCentavos,
+                "billsCentavos" to bills,
+                "netCollectibleCentavos" to breakdown.netCollectibleCentavos,
+                "sharePercent" to pct,
+                "customerShareCentavos" to breakdown.customerShareCentavos,
+                "companyShareCentavos" to breakdown.companyShareCentavos,
+                "status" to "COLLECTED",
+                "notes" to notes.trim().take(500),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (scheduleRecord?.id?.isNotBlank() == true) {
+                batch.update(colRef, colPayload)
+            } else {
+                colPayload["createdByUid"] = uid
+                colPayload["createdAt"] = FieldValue.serverTimestamp()
+                batch.set(colRef, colPayload)
+            }
+
+            batch.set(
+                logRef,
+                mapOf(
+                    "partnerId" to partner.id,
+                    "customerUid" to targetCustomerUid,
+                    "partnerCode" to partner.partnerCode,
+                    "departmentId" to partner.departmentId,
+                    "entryType" to "COLLECTION",
+                    "collectionId" to colRef.id,
+                    "grossSalesCentavos" to grossSalesCentavos,
+                    "billsCentavos" to bills,
+                    "sharePercent" to pct,
+                    "shareEarnedCentavos" to breakdown.customerShareCentavos,
+                    "activeUsersCount" to 0L,
+                    "logDateMillis" to cleanCollectedMs,
+                    "notes" to notes.trim().ifBlank { "Collector Coin Collection" }.take(240),
+                    "description" to "Collector Report ($cleanColName): Gross ₱${String.format(java.util.Locale.US, "%.2f", grossSalesCentavos / 100.0)}, Bills ₱${String.format(java.util.Locale.US, "%.2f", bills / 100.0)}, Partner Share ${pct.toInt()}% = ₱${String.format(java.util.Locale.US, "%.2f", breakdown.customerShareCentavos / 100.0)}".take(240),
+                    "recordedByUid" to uid,
+                    "recordedByName" to cleanColName,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                db.collection("pisowifi_partners").document(partner.id),
+                mapOf(
+                    "totalSalesCentavos" to newSales,
+                    "totalShareCentavos" to newEarned,
+                    "liabilityBalanceCentavos" to newLiability,
+                    "lastShareAmountCentavos" to breakdown.customerShareCentavos,
+                    "lastSharePercent" to pct,
+                    "lastShareDateMillis" to cleanCollectedMs,
+                    "tier" to nextTier,
+                    "highRiskStatus" to highRisk,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                db.collection("notifications").document(),
+                mapOf(
+                    "recipientId" to targetCustomerUid,
+                    "title" to "Coin Collection Reported (${partner.partnerCode})".take(120),
+                    "body" to "$cleanColName collected ₱${String.format(java.util.Locale.US, "%.2f", grossSalesCentavos / 100.0)} (Bills ₱${String.format(java.util.Locale.US, "%.2f", bills / 100.0)}). Your ${pct.toInt()}% share: ₱${String.format(java.util.Locale.US, "%.2f", breakdown.customerShareCentavos / 100.0)} on $dateLabel.".take(400),
+                    "type" to "COLLECTION_REPORTED",
+                    "relatedJobId" to "",
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (mgrUid.isNotBlank()) {
+                batch.set(
+                    db.collection("notifications").document(),
+                    mapOf(
+                        "recipientId" to mgrUid,
+                        "title" to "Collector Report Submitted (${partner.partnerCode})".take(120),
+                        "body" to "$cleanColName reported Gross ₱${String.format(java.util.Locale.US, "%.2f", grossSalesCentavos / 100.0)}, Bills ₱${String.format(java.util.Locale.US, "%.2f", bills / 100.0)}, Share ₱${String.format(java.util.Locale.US, "%.2f", breakdown.customerShareCentavos / 100.0)} (${pct.toInt()}%) on $dateLabel.".take(400),
+                        "type" to "COLLECTION_REPORTED",
+                        "relatedJobId" to "",
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            colRef.id
+        }
+    }
+
+    suspend fun resetCustomerPartnerHistory(partnerId: String): Result<Unit> {
+        return runFirestoreWrite(OperationType.UPDATE, "pisowifi_partners/$partnerId") {
+            db.collection("pisowifi_partners").document(partnerId).update(
+                mapOf(
+                    "customerHistoryResetAtMillis" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
+    suspend fun resetManagerPartnerHistory(
+        partners: List<PisoWifiPartner>,
+        salesLogs: List<PartnerSalesLog>,
+        payouts: List<PartnerPayout>,
+        collections: List<PartnerCollectionRecord>,
+        resetCounters: Boolean,
+        actorName: String = "Partner Manager",
+        actorRole: UserRole = UserRole.MANAGER
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        return runFirestoreWrite(OperationType.UPDATE, "pisowifi_partners") {
+            require(partners.isNotEmpty()) { "No partner selected to reset history." }
+            val targetIds = partners.map { it.id }.toSet()
+            val nowMs = System.currentTimeMillis()
+            val safeRole = if (actorRole == UserRole.ADMIN || actorRole == UserRole.CO_ADMIN) UserRole.ADMIN.name else UserRole.MANAGER.name
+
+            val batch = db.batch()
+            partners.forEach { p ->
+                val updates = mutableMapOf<String, Any>(
+                    "managerHistoryResetAtMillis" to nowMs,
+                    "customerHistoryResetAtMillis" to nowMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (resetCounters) {
+                    updates["totalSalesCentavos"] = 0L
+                    updates["totalShareCentavos"] = 0L
+                    updates["totalPaidOutCentavos"] = 0L
+                    updates["liabilityBalanceCentavos"] = 0L
+                    updates["lastShareAmountCentavos"] = 0L
+                    updates["lastShareDateMillis"] = 0L
+                    updates["highRiskStatus"] = false
+                    updates["tier"] = "BRONZE"
+                }
+                batch.update(db.collection("pisowifi_partners").document(p.id), updates)
+            }
+            salesLogs.filter { it.partnerId in targetIds }.forEach { log ->
+                batch.delete(db.collection("partner_sales_logs").document(log.id))
+            }
+            payouts.filter { it.partnerId in targetIds }.forEach { pay ->
+                batch.delete(db.collection("partner_payouts").document(pay.id))
+            }
+            collections.filter { it.partnerId in targetIds }.forEach { col ->
+                batch.delete(db.collection("partner_collections").document(col.id))
+            }
+            batch.set(
+                db.collection("audit_logs").document(),
+                mapOf(
+                    "actorId" to uid,
+                    "actorName" to actorName.ifBlank { safeRole }.take(80),
+                    "actorRole" to safeRole,
+                    "action" to "PARTNER_HISTORY_RESET",
+                    "targetType" to "PISOWIFI_PARTNER",
+                    "targetId" to if (partners.size == 1) partners.first().id else "ALL_SCOPED",
+                    "summary" to "Reset partner history (${partners.size} partner(s), resetCounters=$resetCounters)".take(500),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+        }
+    }
+
+    private val createdVisitorSessionIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    suspend fun upsertVisitorSession(
+        sessionId: String,
+        visitorName: String,
+        visitorRole: String,
+        surface: String,
+        activeTab: String = "",
+        cityArea: String = "",
+        language: String = "en",
+        status: String = "ONLINE",
+        deviceSummary: String = "Android App",
+        startedAtMillis: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val cleanId = sessionId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "_").take(128)
+        if (cleanId.length < 8) return Result.failure(IllegalArgumentException("Invalid visitor sessionId"))
+        return runFirestoreWrite(OperationType.UPDATE, "visitor_sessions/$cleanId") {
+            val nowMs = System.currentTimeMillis()
+            val safeStarted = startedAtMillis.coerceAtLeast(1L).coerceAtMost(nowMs)
+            val safeRole = visitorRole.trim().uppercase().takeIf {
+                it in setOf("GUEST", "CUSTOMER", "TECHNICIAN", "MANAGER", "PARTNER_COLLECTOR", "CO_ADMIN", "ADMIN")
+            } ?: "CUSTOMER"
+            val safeStatus = status.trim().uppercase().takeIf {
+                it in setOf("ONLINE", "IDLE", "OFFLINE")
+            } ?: "ONLINE"
+            val safeName = visitorName.trim().ifBlank { "WiFast User" }.take(80)
+            val safeSurface = surface.trim().ifBlank { "CUSTOMER_WORKSPACE" }.take(60)
+            val safeTab = activeTab.trim().take(80)
+            val safeCity = cityArea.trim().take(80)
+            val safeLang = language.trim().ifBlank { "en" }.take(16)
+            val safeDevice = deviceSummary.trim().take(160)
+            val docRef = db.collection("visitor_sessions").document(cleanId)
+
+            val updatePayload = mapOf(
+                "visitorUid" to uid,
+                "visitorName" to safeName,
+                "visitorRole" to safeRole,
+                "surface" to safeSurface,
+                "activeTab" to safeTab,
+                "cityArea" to safeCity,
+                "language" to safeLang,
+                "status" to safeStatus,
+                "deviceSummary" to safeDevice,
+                "lastSeenAtMillis" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val createPayload = updatePayload + mapOf(
+                "sessionId" to cleanId,
+                "platform" to "ANDROID",
+                "startedAtMillis" to safeStarted,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+
+            if (cleanId in createdVisitorSessionIds) {
+                try {
+                    docRef.update(updatePayload).await()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                        docRef.set(createPayload).await()
+                        createdVisitorSessionIds.add(cleanId)
+                    } else {
+                        throw e
+                    }
+                }
+            } else {
+                try {
+                    docRef.set(createPayload).await()
+                    createdVisitorSessionIds.add(cleanId)
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        docRef.update(updatePayload).await()
+                        createdVisitorSessionIds.add(cleanId)
+                    } else {
+                        throw e
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun clearOfflineVisitorSessions(sessions: List<VisitorSession>): Result<Int> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val nowMs = System.currentTimeMillis()
+        val toDelete = sessions.filter { s ->
+            s.id.isNotBlank() && VisitorMonitorHelper.effectiveState(s, nowMs) == "OFFLINE"
+        }
+        if (toDelete.isEmpty()) return Result.success(0)
+        return runFirestoreWrite(OperationType.DELETE, "visitor_sessions") {
+            toDelete.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { s ->
+                    batch.delete(db.collection("visitor_sessions").document(s.id))
+                }
+                batch.commit().await()
+            }
+            toDelete.size
         }
     }
 

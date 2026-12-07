@@ -1,8 +1,10 @@
 package com.example.ui.manager
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -14,9 +16,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.*
 import com.example.ui.components.*
-import com.example.ui.theme.JetBrainsMono
-import com.example.ui.theme.WiFastEmerald
-import com.example.util.CurrencyFormatter
 
 @Composable
 fun ManagerPartnersAndBranchesTab(
@@ -34,7 +33,18 @@ fun ManagerPartnersAndBranchesTab(
     ) -> Unit,
     onDeleteBranch: (Branch) -> Unit,
     onUpdatePartnerStatus: (partnerId: String, newStatus: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    managers: List<ManagerRecord> = emptyList(),
+    onSaveBranchFull: ((
+        existingId: String,
+        name: String,
+        cityArea: String,
+        coverageAreas: List<String>,
+        address: String,
+        phone: String,
+        active: Boolean,
+        partnerManagerEmails: List<String>
+    ) -> Unit)? = null
 ) {
     var branchName by remember { mutableStateOf("") }
     var branchCity by remember { mutableStateOf("") }
@@ -42,8 +52,13 @@ fun ManagerPartnersAndBranchesTab(
     var branchAddress by remember { mutableStateOf("") }
     var branchPhone by remember { mutableStateOf("") }
     var branchActive by remember { mutableStateOf(true) }
+    var selectedPartnerMgrs by remember { mutableStateOf(setOf<String>()) }
     var editingBranchId by remember { mutableStateOf("") }
     var branchFormError by remember { mutableStateOf<String?>(null) }
+
+    val partnerManagers = remember(managers) {
+        managers.filter { it.isActive && it.isPartnerManager }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -59,9 +74,14 @@ fun ManagerPartnersAndBranchesTab(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = if (editingBranchId.isBlank()) "Create Service Branch" else "Edit Service Branch",
+                        text = if (editingBranchId.isBlank()) "Create Service Branch & Area Coverage" else "Edit Service Branch & Area Coverage",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Admin & Co-Admin only: Define active branches, area coverage, and assigned Partner Managers.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (!branchFormError.isNullOrBlank()) {
                         ErrorRetryCard(message = branchFormError ?: "")
@@ -70,7 +90,7 @@ fun ManagerPartnersAndBranchesTab(
                         value = branchName,
                         onValueChange = { branchName = it; branchFormError = null },
                         label = { Text("Branch Name *") },
-                        placeholder = { Text("e.g., Quezon City North Hub") },
+                        placeholder = { Text("e.g., Lapu-Lapu Hub") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("branch_name_input")
                     )
@@ -78,7 +98,7 @@ fun ManagerPartnersAndBranchesTab(
                         value = branchCity,
                         onValueChange = { branchCity = it; branchFormError = null },
                         label = { Text("Primary City / Area *") },
-                        placeholder = { Text("e.g., Quezon City") },
+                        placeholder = { Text("e.g., Lapu-Lapu City") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("branch_city_input")
                     )
@@ -86,10 +106,29 @@ fun ManagerPartnersAndBranchesTab(
                         value = branchCoverage,
                         onValueChange = { branchCoverage = it },
                         label = { Text("Coverage Areas (comma-separated)") },
-                        placeholder = { Text("e.g., Novaliches, Fairview, Commonwealth") },
+                        placeholder = { Text("e.g., Mactan, Marigondon, Cordova") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("branch_coverage_input")
                     )
+                    if (partnerManagers.isNotEmpty()) {
+                        Text("Assigned Partner Managers (PisoWiFi Area)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            partnerManagers.forEach { mgr ->
+                                val norm = mgr.email.trim().lowercase()
+                                val selected = norm in selectedPartnerMgrs
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        selectedPartnerMgrs = if (selected) selectedPartnerMgrs - norm else selectedPartnerMgrs + norm
+                                    },
+                                    label = { Text(mgr.displayName.ifBlank { norm }) }
+                                )
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = branchAddress,
@@ -125,6 +164,7 @@ fun ManagerPartnersAndBranchesTab(
                                     branchAddress = ""
                                     branchPhone = ""
                                     branchActive = true
+                                    selectedPartnerMgrs = emptySet()
                                     branchFormError = null
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp)
@@ -140,15 +180,28 @@ fun ManagerPartnersAndBranchesTab(
                                     val areas = branchCoverage.split(",")
                                         .map { it.trim() }
                                         .filter { it.isNotBlank() }
-                                    onSaveBranch(
-                                        editingBranchId,
-                                        branchName,
-                                        branchCity,
-                                        areas,
-                                        branchAddress,
-                                        branchPhone,
-                                        branchActive
-                                    )
+                                    if (onSaveBranchFull != null) {
+                                        onSaveBranchFull(
+                                            editingBranchId,
+                                            branchName,
+                                            branchCity,
+                                            areas,
+                                            branchAddress,
+                                            branchPhone,
+                                            branchActive,
+                                            selectedPartnerMgrs.toList()
+                                        )
+                                    } else {
+                                        onSaveBranch(
+                                            editingBranchId,
+                                            branchName,
+                                            branchCity,
+                                            areas,
+                                            branchAddress,
+                                            branchPhone,
+                                            branchActive
+                                        )
+                                    }
                                     editingBranchId = ""
                                     branchName = ""
                                     branchCity = ""
@@ -156,6 +209,7 @@ fun ManagerPartnersAndBranchesTab(
                                     branchAddress = ""
                                     branchPhone = ""
                                     branchActive = true
+                                    selectedPartnerMgrs = emptySet()
                                     branchFormError = null
                                 }
                             },
@@ -176,7 +230,7 @@ fun ManagerPartnersAndBranchesTab(
 
         item {
             Text(
-                text = "Active Branches (${branches.size})",
+                text = "Active Branches & Area Coverage (${branches.size})",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -185,7 +239,7 @@ fun ManagerPartnersAndBranchesTab(
             item {
                 EmptyStateCard(
                     title = "No branches configured yet",
-                    subtitle = "Create a branch above to map technician dispatch coverage areas."
+                    subtitle = "Create a branch above to map technician and PisoWiFi partner area coverage."
                 )
             }
         } else {
@@ -224,6 +278,13 @@ fun ManagerPartnersAndBranchesTab(
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
+                        if (branch.partnerManagerEmails.isNotEmpty()) {
+                            Text(
+                                text = "Partner Managers: ${branch.partnerManagerEmails.joinToString(", ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = com.example.ui.theme.WiFastEmerald
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
@@ -237,6 +298,7 @@ fun ManagerPartnersAndBranchesTab(
                                     branchAddress = branch.address
                                     branchPhone = branch.phone
                                     branchActive = branch.active
+                                    selectedPartnerMgrs = branch.partnerManagerEmails.map { it.trim().lowercase() }.toSet()
                                 }
                             ) {
                                 Text("Edit")

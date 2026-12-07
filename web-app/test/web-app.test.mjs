@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
+  AI_UNKNOWN_FALLBACK,
   APP_INVITE_BASE_URL,
   BEEP_PRESETS,
   CITY_GPS_PRESETS,
@@ -14,53 +15,91 @@ import {
   FAQ_ITEMS,
   FIREBASE_CONFIG,
   FIRESTORE_DATABASE_ID,
+  MANAGER_WORKFLOW_FAQS,
+  MAX_COLLECTORS_PER_PARTNER_MANAGER,
+  PARTNER_MANAGER_WORKFLOW_FAQS,
   PRIMARY_ADMIN_EMAIL,
   PRODUCT_CATEGORIES,
   PRODUCT_SHARE_BASE_URL,
   REPAIR_CATEGORIES,
+  TECHNICIAN_WORKFLOW_FAQS,
   addRecentKbSearch,
+  answerRepairAiAssistantQuery,
   buildAffiliateInviteLink,
   buildPartnerRevenueAnalytics,
   buildRepairSummaryPrintHtml,
+  buildUnifiedPartnerHistory,
   calculateCommissionBreakdown,
+  canAdminApproveJob,
+  canTechnicianMarkCompleted,
   calculateDeliveryFeeCentavos,
   calculateOrderTotalCentavos,
   classifyFaqCategory,
+  computeCollectionBreakdown,
   computeLast6MonthsCategoryAvgCosts,
   computeNewRatingAverage,
   computePartnerTier,
   computeRoiBreakEven,
   computeWarrantyStatus,
   doesManagerControlJobDepartment,
+  doesPartnerManagerOwnPartner,
   estimateServiceCost,
   evaluateDiagnosticQuiz,
   exportPartnersCsv,
   extractReferralCodeFromInput,
+  filterNotificationsForWorkspace,
   filterOpenJobsForTechnician,
+  filterPartnerHistoryAfterReset,
+  filterPartnersForPartnerManager,
+  filterVisitorSessions,
   findNearestBranchForArea,
   formatActionableErrorWithNextStep,
   formatCentavos,
+  formatRelativeLastSeen,
+  formatShortDate,
+  formatVisitorSurfaceLabel,
   generateAffiliateCodeForUid,
   generatePartnerCodeForUid,
   getDepartmentScopedTechnicians,
+  getEffectiveVisitorState,
+  hasCustomerRecordedPayment,
   isBranchCoveringArea,
   isPartnerHighRisk,
   normalizeBannerLinkUrl,
   normalizeBeepConfig,
   normalizeBrowserUrl,
   normalizeEmailId,
+  parseDateInputToMillis,
   parsePesosToCentavos,
   recommendAutoSchedule,
   renderQrSvg,
+  resolveCollectorSaveStatus,
+  resolveDepartmentAndBranchForRepair,
+  resolveManagerRecipientUidsForRepair,
   resolveManagerType,
+  resolvePartnerAssignmentForArea,
+  resolvePayoutGrossCentavos,
   resolveRepair5StepIndex,
   resolveRepairStage,
   searchKnowledgeBase,
+  shouldReturnJobToOpenOnScheduleChange,
   shouldTriggerAutoPayout,
   sortTechniciansOnlineFirst,
+  summarizePartnerHistory,
+  summarizeVisitorSessions,
+  VISITOR_IDLE_WINDOW_MILLIS,
+  VISITOR_ONLINE_WINDOW_MILLIS,
   validateProductOrderInput,
   validateRepairRequestInput
 } from "../public/shared-logic.mjs";
+
+import {
+  SUPPORTED_LANGUAGES,
+  normalizeLanguageCode,
+  translateUi
+} from "../public/i18n.mjs";
+
+import { normalizePartnerChartData } from "../public/chart-renderer.mjs";
 
 import {
   HISTORY_JOB_STATUSES,
@@ -198,6 +237,7 @@ test("All Web App JS/MJS files pass syntax check and use relative browser module
   assert.equal(serverRes.status, 0, serverRes.stderr);
 
   const browserScripts = [
+    "i18n.mjs",
     "shared-logic.mjs",
     "ui-helpers.mjs",
     "chart-renderer.mjs",
@@ -585,3 +625,580 @@ test("Department-scoped open jobs, claim approval fallback, Partner Manager isol
   assert.ok(firebaseSvc.includes("isPartnerManager"));
   assert.ok(firebaseSvc.includes("defaultInstallationCentavos"));
 });
+
+test("City/Branch auto-routing, Manager claim approval, Customer notification scoping, AI fallback, Chart normalization, FAQs & 50-product limit", () => {
+  const departments = [
+    {
+      id: "dept_lapu",
+      name: "Lapu-Lapu City Branch Operations",
+      active: true,
+      serviceCategories: ["Pisowifi Repair", "New Installation"],
+      serviceAreas: ["Lapu-Lapu City", "Mactan", "Cordova"],
+      managerEmails: ["lapu.mgr@wifast.ph"]
+    },
+    {
+      id: "dept_cebu",
+      name: "Cebu Mainland Ops",
+      active: true,
+      serviceCategories: ["Pisowifi Repair"],
+      serviceAreas: ["Cebu City", "Mandaue City"],
+      managerEmails: ["cebu.mgr@wifast.ph"]
+    }
+  ];
+  const branches = [
+    { id: "br_lapu", name: "Lapu-Lapu City Hub", cityArea: "Lapu-Lapu City", active: true }
+  ];
+
+  // Auto-routes "lapu-lapu city" repair request to Lapu-Lapu Department + Manager
+  const route = resolveDepartmentAndBranchForRepair({
+    category: "Pisowifi Repair",
+    cityArea: "lapu-lapu city",
+    fullAddress: "Basak, Lapu-Lapu City",
+    departments,
+    branches
+  });
+  assert.equal(route.departmentId, "dept_lapu");
+  assert.equal(route.branchId, "br_lapu");
+  assert.equal(route.matchedBy, "CITY_OR_BRANCH");
+
+  const managers = [
+    { uid: "u_lapu", email: "lapu.mgr@wifast.ph", status: "ACTIVE", managerType: "OPERATIONS" },
+    { uid: "u_cebu", email: "cebu.mgr@wifast.ph", status: "ACTIVE", managerType: "OPERATIONS" },
+    { uid: "u_partner", email: "partner.mgr@wifast.ph", status: "ACTIVE", managerType: "PISOWIFI_PARTNER" }
+  ];
+  const recipientUids = resolveManagerRecipientUidsForRepair({
+    jobDepartmentId: route.departmentId,
+    department: route.department,
+    departments,
+    managers,
+    excludeUid: "cust_1"
+  });
+  assert.deepEqual(recipientUids, ["u_lapu"]);
+
+  // Customer notifications strictly filter out staff alerts and other customers' jobs/orders
+  const notifications = [
+    { id: "n1", type: "NEW_JOB_PENDING", relatedJobId: "j_other", title: "New Job" },
+    { id: "n2", type: "TECH_CLAIM_APPROVAL", relatedJobId: "j_mine", title: "Approve Claim" },
+    { id: "n3", type: "JOB_ACCEPTED", relatedJobId: "j_mine", title: "Tech Confirmed" },
+    { id: "n4", type: "PROGRESS_UPDATE", relatedJobId: "j_other", title: "Other Cust Update" },
+    { id: "n5", type: "PARTNER_HIGH_RISK", relatedJobId: "", title: "Partner Alert" }
+  ];
+  const custVisible = filterNotificationsForWorkspace(notifications, {
+    workspaceMode: "CUSTOMER",
+    uid: "cust_1",
+    customerJobs: [{ id: "j_mine", customerId: "cust_1" }],
+    allJobs: [
+      { id: "j_mine", customerId: "cust_1" },
+      { id: "j_other", customerId: "cust_2" }
+    ]
+  });
+  assert.deepEqual(custVisible.map((n) => n.id), ["n3"]);
+
+  const partnerMgrVisible = filterNotificationsForWorkspace(notifications, {
+    workspaceMode: "PARTNER_MANAGER",
+    uid: "u_partner"
+  });
+  assert.equal(partnerMgrVisible.some((n) => n.id === "n1" || n.id === "n2"), false);
+  assert.equal(partnerMgrVisible.some((n) => n.id === "n5"), true);
+
+  // Strict unknown AI fallback & valid WiFast answer
+  const unknown = answerRepairAiAssistantQuery({ prompt: "Who won the NBA finals in 1998?" });
+  assert.equal(unknown.replyText, AI_UNKNOWN_FALLBACK);
+  assert.equal(unknown.suggestedAction, "NONE");
+
+  const validFaq = answerRepairAiAssistantQuery({ prompt: "How does Lapu-Lapu City manager claim approval work?" });
+  assert.notEqual(validFaq.replyText, AI_UNKNOWN_FALLBACK);
+  assert.ok(validFaq.replyText.length > 20);
+
+  // Partner chart normalization handles salesPesos/payoutsPesos aliases
+  const norm = normalizePartnerChartData({
+    monthlySeries: [{ month: "Jan", salesPesos: 12000, payoutsPesos: 7200 }],
+    forecastSeries: [{ month: "Apr", forecastPesos: 13500 }],
+    growthSeries: [{ month: "Apr", mau: 42, uptimePercent: 98.5 }]
+  });
+  assert.equal(norm.monthly[0].salesPesos, 12000);
+  assert.equal(norm.monthly[0].payoutsPesos, 7200);
+  assert.equal(norm.forecast[0].forecastPesos, 13500);
+  assert.equal(norm.growth[0].uptimePercent, 98.5);
+
+  // Workflow FAQs present for Managers, Partner Managers, and Technicians
+  assert.ok(MANAGER_WORKFLOW_FAQS.length >= 3);
+  assert.ok(PARTNER_MANAGER_WORKFLOW_FAQS.length >= 3);
+  assert.ok(TECHNICIAN_WORKFLOW_FAQS.length >= 3);
+
+  // Check storefront 50-item limit, Edit Job pop-up modal, and Technician Mark Completed from AWAITING_APPROVAL
+  const appJs = fs.readFileSync(path.join(PUBLIC_DIR, "app.js"), "utf8");
+  const mgrWs = fs.readFileSync(path.join(PUBLIC_DIR, "manager-workspace.mjs"), "utf8");
+  const techWs = fs.readFileSync(path.join(PUBLIC_DIR, "technician-workspace.mjs"), "utf8");
+  assert.ok(appJs.includes("state.storefrontProducts.slice(0, 50)"));
+  assert.ok(mgrWs.includes("mgrEditJobModalBackdrop"));
+  assert.equal(canTechnicianMarkCompleted({ status: "AWAITING_APPROVAL" }), true);
+  assert.ok(techWs.includes("canTechnicianMarkCompleted(job)"));
+});
+
+test("Admin approve-any-job helpers, Technician mark-completed on customer payment, and permission guard wiring", () => {
+  // Admin can approve any non-terminal job or pending tech claim
+  assert.equal(canAdminApproveJob({ status: "PENDING" }), true);
+  assert.equal(canAdminApproveJob({ status: "OPEN" }), true);
+  assert.equal(canAdminApproveJob({ status: "DISPUTED" }), true);
+  assert.equal(canAdminApproveJob({ status: "APPROVED", managerApprovalStatus: "PENDING" }), true);
+  assert.equal(canAdminApproveJob({ status: "APPROVED", managerApprovalStatus: "APPROVED" }), false);
+  assert.equal(canAdminApproveJob({ status: "COMPLETED" }), false);
+  assert.equal(canAdminApproveJob({ status: "CUSTOMER_CONFIRMED" }), false);
+  assert.equal(canAdminApproveJob({ status: "CLOSED" }), false);
+  assert.equal(canAdminApproveJob({ status: "CANCELLED" }), false);
+
+  // Payment-recorded detection and technician completion gate
+  assert.equal(hasCustomerRecordedPayment({ paymentStatus: "UNPAID" }), false);
+  assert.equal(hasCustomerRecordedPayment({ paymentStatus: "PARTIAL" }), true);
+  assert.equal(hasCustomerRecordedPayment({ paymentStatus: "PAID" }), true);
+  assert.equal(hasCustomerRecordedPayment({ paymentStatus: "VERIFIED" }), true);
+
+  // Technician cannot complete ACCEPTED or DISPUTED while UNPAID, but CAN when customer recorded payment
+  assert.equal(canTechnicianMarkCompleted({ status: "ACCEPTED", paymentStatus: "UNPAID" }), false);
+  assert.equal(canTechnicianMarkCompleted({ status: "DISPUTED", paymentStatus: "UNPAID" }), false);
+  assert.equal(canTechnicianMarkCompleted({ status: "ACCEPTED", paymentStatus: "PAID" }), true);
+  assert.equal(canTechnicianMarkCompleted({ status: "DISPUTED", paymentStatus: "PARTIAL" }), true);
+  assert.equal(canTechnicianMarkCompleted({ status: "IN_PROGRESS", paymentStatus: "UNPAID" }), true);
+  assert.equal(canTechnicianMarkCompleted({ status: "AWAITING_APPROVAL", paymentStatus: "UNPAID" }), true);
+  assert.equal(canTechnicianMarkCompleted({ status: "CLOSED", paymentStatus: "PAID" }), false);
+
+  // Verify Web service & UI wiring
+  const appJs = fs.readFileSync(path.join(PUBLIC_DIR, "app.js"), "utf8");
+  const mgrWs = fs.readFileSync(path.join(PUBLIC_DIR, "manager-workspace.mjs"), "utf8");
+  const techWs = fs.readFileSync(path.join(PUBLIC_DIR, "technician-workspace.mjs"), "utf8");
+  const firebaseSvc = fs.readFileSync(path.join(PUBLIC_DIR, "firebase-service.mjs"), "utf8");
+
+  assert.ok(firebaseSvc.includes("export async function adminApproveJobRequest("));
+  assert.ok(firebaseSvc.includes('currentStatus === "CANCELLED"'));
+  assert.ok(firebaseSvc.includes('currentStatus !== "CLOSED"'));
+  assert.ok(firebaseSvc.includes("commission_ledger"));
+  assert.ok(mgrWs.includes("adminApproveJobRequest"));
+  assert.ok(mgrWs.includes("canAdminApproveJob"));
+  assert.ok(techWs.includes("canTechnicianMarkCompleted(job)"));
+  assert.ok(appJs.includes("adminApproveJobRequest"));
+  assert.ok(appJs.includes("mJobApproveReqBtn"));
+});
+
+test("Partner share date & resettable history, 2 dedicated collectors per Partner Manager, and collector collection math", () => {
+  assert.equal(MAX_COLLECTORS_PER_PARTNER_MANAGER, 2);
+
+  // Date parsing & formatting
+  const fallback = 1700000000000;
+  const parsedValid = parseDateInputToMillis("2026-05-15", fallback);
+  assert.ok(parsedValid > fallback);
+  assert.equal(parseDateInputToMillis("", fallback), fallback);
+  assert.equal(formatShortDate(0), "Not dated");
+  assert.ok(formatShortDate(parsedValid).includes("2026"));
+
+  // Collection breakdown deducts bills before applying customer share %
+  const breakdown = computeCollectionBreakdown({
+    grossSalesCentavos: 500000, // ₱5,000.00
+    billsCentavos: 100000,      // ₱1,000.00
+    sharePercent: 60
+  });
+  assert.equal(breakdown.netCollectibleCentavos, 400000);
+  assert.equal(breakdown.customerShareCentavos, 240000); // 60% of ₱4,000 = ₱2,400
+  assert.equal(breakdown.companyShareCentavos, 160000);
+
+  // Unified partner history deduplicates linked collection sales logs and respects reset timestamp
+  const tOld = Date.parse("2026-04-01T12:00:00Z");
+  const tReset = Date.parse("2026-04-15T12:00:00Z");
+  const tNewCol = Date.parse("2026-05-01T12:00:00Z");
+  const tNewRate = Date.parse("2026-05-02T12:00:00Z");
+  const tNewPay = Date.parse("2026-05-03T12:00:00Z");
+
+  const collections = [
+    {
+      id: "col_old",
+      status: "COLLECTED",
+      collectedDateMillis: tOld,
+      grossSalesCentavos: 200000,
+      billsCentavos: 50000,
+      customerShareCentavos: 90000,
+      sharePercent: 60,
+      collectorName: "Col One",
+      partnerCode: "WFP-1"
+    },
+    {
+      id: "col_new",
+      status: "COLLECTED",
+      collectedDateMillis: tNewCol,
+      grossSalesCentavos: 500000,
+      billsCentavos: 100000,
+      customerShareCentavos: 240000,
+      sharePercent: 60,
+      collectorName: "Col One",
+      partnerCode: "WFP-1"
+    }
+  ];
+  const salesLogs = [
+    // Linked duplicate for col_new -> must be skipped when col_new is present
+    {
+      id: "log_linked",
+      collectionId: "col_new",
+      logDateMillis: tNewCol,
+      grossSalesCentavos: 500000,
+      billsCentavos: 100000,
+      sharePercent: 60,
+      shareEarnedCentavos: 240000,
+      sourceType: "COLLECTOR"
+    },
+    {
+      id: "log_rate",
+      sourceType: "RATE_UPDATE",
+      logDateMillis: tNewRate,
+      grossSalesCentavos: 0,
+      billsCentavos: 0,
+      sharePercent: 65,
+      shareEarnedCentavos: 0,
+      description: "Updated share rate to 65%"
+    }
+  ];
+  const payouts = [
+    {
+      id: "pay_1",
+      amountCentavos: 150000,
+      sharePercent: 65,
+      paidAtMillis: tNewPay,
+      method: "GCash",
+      referenceNumber: "GC-7788"
+    }
+  ];
+
+  const allEntries = buildUnifiedPartnerHistory({ salesLogs, payouts, collections, resetAtMillis: 0 });
+  assert.equal(allEntries.length, 4);
+  assert.equal(allEntries.some((e) => e.id === "log_log_linked"), false);
+
+  const afterReset = buildUnifiedPartnerHistory({ salesLogs, payouts, collections, resetAtMillis: tReset });
+  assert.equal(afterReset.length, 3);
+  assert.deepEqual(
+    afterReset.map((e) => e.type),
+    ["PAYOUT", "SHARE_RATE", "COLLECTION"]
+  );
+  assert.equal(filterPartnerHistoryAfterReset(collections, tReset).length, 1);
+
+  // PARTNER_COLLECTOR notifications only show collection and collector approval alerts
+  const colNotifs = filterNotificationsForWorkspace(
+    [
+      { id: "n1", type: "NEW_JOB_PENDING" },
+      { id: "n2", type: "COLLECTION_SCHEDULED" },
+      { id: "n3", type: "PARTNER_COLLECTION_REPORTED" },
+      { id: "n4", type: "JOB_COMPLETED" },
+      { id: "n5", type: "PARTNER_COLLECTOR_APPROVED" },
+      { id: "n6", type: "PARTNER_COLLECTOR_PENDING" }
+    ],
+    { workspaceMode: "PARTNER_COLLECTOR", uid: "col_1" }
+  );
+  assert.deepEqual(colNotifs.map((n) => n.id), ["n2", "n3", "n5"]);
+
+  const custHiddenCollectorNotifs = filterNotificationsForWorkspace(
+    [
+      { id: "nc1", type: "PARTNER_COLLECTOR_PENDING" },
+      { id: "nc2", type: "PARTNER_COLLECTOR_APPROVED" },
+      { id: "nc3", type: "PARTNER_COLLECTOR_REJECTED" },
+      { id: "nc4", type: "PARTNER_PAYOUT_PAID" }
+    ],
+    { workspaceMode: "CUSTOMER", uid: "cust_1" }
+  );
+  assert.deepEqual(custHiddenCollectorNotifs.map((n) => n.id), ["nc4"]);
+
+  // Collector status resolution enforces Partner Manager PENDING hires and prevents self-activation
+  assert.equal(resolveCollectorSaveStatus({ requestedStatus: "ACTIVE", actorRole: "MANAGER", existingStatus: "" }), "PENDING");
+  assert.equal(resolveCollectorSaveStatus({ requestedStatus: "ACTIVE", actorRole: "MANAGER", existingStatus: "PENDING" }), "PENDING");
+  assert.equal(resolveCollectorSaveStatus({ requestedStatus: "SUSPENDED", actorRole: "MANAGER", existingStatus: "ACTIVE" }), "SUSPENDED");
+  assert.equal(resolveCollectorSaveStatus({ requestedStatus: "PENDING", actorRole: "MANAGER", existingStatus: "REJECTED" }), "PENDING");
+  assert.equal(resolveCollectorSaveStatus({ requestedStatus: "ACTIVE", actorRole: "ADMIN", existingStatus: "PENDING" }), "ACTIVE");
+  assert.equal(resolveCollectorSaveStatus({ requestedStatus: "REJECTED", actorRole: "CO_ADMIN", existingStatus: "PENDING" }), "REJECTED");
+
+  // Verify Web modules wire collector hiring & Admin approval flows cleanly
+  const appJs = fs.readFileSync(path.join(PUBLIC_DIR, "app.js"), "utf8");
+  const mgrWs = fs.readFileSync(path.join(PUBLIC_DIR, "manager-workspace.mjs"), "utf8");
+  const admWs = fs.readFileSync(path.join(PUBLIC_DIR, "admin-workspace.mjs"), "utf8");
+  const firebaseSvc = fs.readFileSync(path.join(PUBLIC_DIR, "firebase-service.mjs"), "utf8");
+
+  assert.ok(mgrWs.includes("export const PARTNER_COLLECTOR_TABS"));
+  assert.ok(mgrWs.includes("export function renderPartnerCollectorTab"));
+  assert.ok(mgrWs.includes("adminApprovePartnerCollector"));
+  assert.ok(admWs.includes("adminApprovePartnerCollector"));
+  assert.ok(admWs.includes("data-adm-col-st"));
+  assert.ok(admWs.includes("Pending Collector Hires"));
+  assert.ok(firebaseSvc.includes("export async function savePartnerCollector("));
+  assert.ok(firebaseSvc.includes("export async function adminApprovePartnerCollector("));
+  assert.ok(firebaseSvc.includes("export async function schedulePartnerCollection("));
+  assert.ok(firebaseSvc.includes("export async function submitCollectorCollectionReport("));
+  assert.ok(firebaseSvc.includes("export async function resetCustomerPartnerHistory("));
+  assert.ok(firebaseSvc.includes("export async function resetManagerPartnerHistory("));
+  assert.ok(appJs.includes("PARTNER_COLLECTOR"));
+  assert.ok(appJs.includes("custResetPartnerHistoryBtn"));
+});
+
+test("Header Language Switcher (Tagalog/English/Bisaya), Partner Gross+Shared History, and Tech Reschedule -> Open Jobs", () => {
+  // 1. i18n languages
+  assert.deepEqual(
+    SUPPORTED_LANGUAGES.map((l) => l.code),
+    ["en", "tl", "bis"]
+  );
+  assert.equal(normalizeLanguageCode("tagalog"), "tl");
+  assert.equal(normalizeLanguageCode("cebuano"), "bis");
+  assert.equal(normalizeLanguageCode("unknown"), "en");
+  assert.notEqual(translateUi("partnerHistoryHeading", "tl"), translateUi("partnerHistoryHeading", "en"));
+  assert.notEqual(translateUi("partnerHistoryHeading", "bis"), translateUi("partnerHistoryHeading", "en"));
+
+  const indexHtml = fs.readFileSync(path.join(PUBLIC_DIR, "index.html"), "utf8");
+  assert.ok(indexHtml.includes('id="fsLangSelect"'));
+  assert.ok(indexHtml.includes('id="authLangSelect"'));
+  assert.ok(indexHtml.includes('id="wsLangSelect"'));
+
+  // 2. Partner history resolves gross amount + amount shared on payouts & summarizes totals
+  assert.equal(resolvePayoutGrossCentavos({ amountCentavos: 120_000, sharePercent: 60 }), 200_000);
+  assert.equal(
+    resolvePayoutGrossCentavos({ amountCentavos: 120_000, sharePercent: 60, grossSalesCentavos: 250_000 }),
+    250_000
+  );
+  const unified = buildUnifiedPartnerHistory({
+    collections: [
+      {
+        id: "c1",
+        status: "COLLECTED",
+        collectedDateMillis: 1_780_000_000_000,
+        grossSalesCentavos: 500_000,
+        billsCentavos: 100_000,
+        customerShareCentavos: 240_000,
+        sharePercent: 60
+      }
+    ],
+    payouts: [
+      {
+        id: "p1",
+        amountCentavos: 150_000,
+        sharePercent: 60,
+        paidAtMillis: 1_780_100_000_000
+      }
+    ]
+  });
+  const payoutEntry = unified.find((e) => e.type === "PAYOUT");
+  assert.ok(payoutEntry);
+  assert.equal(payoutEntry.grossCentavos, 250_000);
+  assert.equal(payoutEntry.shareAmountCentavos, 150_000);
+  const totals = summarizePartnerHistory(unified);
+  assert.equal(totals.totalGrossCentavos, 750_000);
+  assert.equal(totals.totalSharedCentavos, 390_000);
+
+  const mgrWs = fs.readFileSync(path.join(PUBLIC_DIR, "manager-workspace.mjs"), "utf8");
+  assert.ok(mgrWs.includes("summarizePartnerHistory"));
+  assert.ok(mgrWs.includes("resolvePayoutGrossCentavos"));
+
+  // 3. Technician rescheduled or delayed returns to Open Jobs
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("TECHNICIAN", "RESCHEDULED", false), true);
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("TECHNICIAN", "DELAYED", false), true);
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("TECHNICIAN", "ON_SCHEDULE", true), true);
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("TECHNICIAN", "ON_SCHEDULE", false), false);
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("MANAGER", "RESCHEDULED", false), false);
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("ADMIN", "DELAYED", false), false);
+
+  const appJs = fs.readFileSync(path.join(PUBLIC_DIR, "app.js"), "utf8");
+  const firebaseSvc = fs.readFileSync(path.join(PUBLIC_DIR, "firebase-service.mjs"), "utf8");
+  const rulesText = fs.readFileSync(path.join(WEB_APP_DIR, "..", "firestore.rules"), "utf8");
+  assert.ok(firebaseSvc.includes("shouldReturnJobToOpenOnScheduleChange"));
+  assert.ok(firebaseSvc.includes("updates.status = \"OPEN\""));
+  assert.ok(appJs.includes("mSchedOpenNotice"));
+  assert.ok(appJs.includes("res?.returnedToOpen"));
+  assert.ok(rulesText.includes("incoming().status == 'OPEN'"));
+  assert.ok(rulesText.includes("incoming().scheduleStatus in ['RESCHEDULED', 'DELAYED']"));
+});
+
+test("Admin/Co-Admin-only Departments & Area Coverage, Operations isolation, Partner Manager area scoping, and Admin Segregation", () => {
+  const partnerDepartments = [
+    {
+      id: "pdept_lapu",
+      name: "Lapu-Lapu PisoWiFi",
+      coverageAreas: ["Lapu-Lapu City", "Mactan"],
+      branchId: "br_lapu",
+      branchName: "Lapu Hub",
+      managerEmails: ["lapu.pm@wifast.ph"],
+      active: true
+    },
+    {
+      id: "pdept_cebu",
+      name: "Cebu PisoWiFi",
+      coverageAreas: ["Cebu City", "Mandaue City"],
+      branchId: "br_cebu",
+      branchName: "Cebu Hub",
+      managerEmails: ["cebu.pm@wifast.ph"],
+      active: true
+    }
+  ];
+  const branches = [
+    {
+      id: "br_lapu",
+      name: "Lapu Hub",
+      cityArea: "Lapu-Lapu City",
+      coverageAreas: ["Lapu-Lapu City", "Mactan"],
+      partnerManagerEmails: ["lapu.pm@wifast.ph"],
+      active: true
+    },
+    {
+      id: "br_cebu",
+      name: "Cebu Hub",
+      cityArea: "Cebu City",
+      coverageAreas: ["Cebu City", "Mandaue City"],
+      partnerManagerEmails: ["cebu.pm@wifast.ph"],
+      active: true
+    }
+  ];
+  const partnerManagers = [
+    { email: "lapu.pm@wifast.ph", displayName: "Lapu PM", managerType: "PISOWIFI_PARTNER", status: "ACTIVE" },
+    { email: "cebu.pm@wifast.ph", displayName: "Cebu PM", managerType: "PISOWIFI_PARTNER", status: "ACTIVE" }
+  ];
+
+  // Auto-resolve area assignment for Mactan -> Lapu Partner Dept + Branch + Partner Manager
+  const resolved = resolvePartnerAssignmentForArea({
+    cityArea: "Mactan",
+    partnerDepartments,
+    branches,
+    partnerManagers
+  });
+  assert.equal(resolved.departmentId, "pdept_lapu");
+  assert.equal(resolved.branchId, "br_lapu");
+  assert.equal(resolved.assignedManagerEmail, "lapu.pm@wifast.ph");
+  assert.equal(resolved.assignedManagerName, "Lapu PM");
+
+  // Explicit assignedManagerEmail overrides cityArea/department fallback when Admin segregates a partner
+  const partners = [
+    { id: "p1", cityArea: "Mactan", departmentId: "pdept_lapu", branchId: "br_lapu", assignedManagerEmail: "lapu.pm@wifast.ph" },
+    { id: "p2", cityArea: "Mactan", departmentId: "pdept_lapu", branchId: "br_lapu", assignedManagerEmail: "cebu.pm@wifast.ph" },
+    { id: "p3", cityArea: "Cebu City", departmentId: "", branchId: "", assignedManagerEmail: "" }
+  ];
+  assert.equal(doesPartnerManagerOwnPartner({ managerEmail: "lapu.pm@wifast.ph", partner: partners[0], partnerDepartments, branches }), true);
+  assert.equal(doesPartnerManagerOwnPartner({ managerEmail: "lapu.pm@wifast.ph", partner: partners[1], partnerDepartments, branches }), false);
+  assert.deepEqual(
+    filterPartnersForPartnerManager({ managerEmail: "lapu.pm@wifast.ph", partners, partnerDepartments, branches }).map((p) => p.id),
+    ["p1"]
+  );
+  assert.deepEqual(
+    filterPartnersForPartnerManager({ managerEmail: "cebu.pm@wifast.ph", partners, partnerDepartments, branches }).map((p) => p.id),
+    ["p2", "p3"]
+  );
+  assert.equal(
+    filterPartnersForPartnerManager({ managerEmail: "", isAdmin: true, partners, partnerDepartments, branches }).length,
+    3
+  );
+
+  // Source wiring checks for Operations removal + Admin Segregation UI + assertAdminActor guards
+  const mgrWs = fs.readFileSync(path.join(PUBLIC_DIR, "manager-workspace.mjs"), "utf8");
+  const admWs = fs.readFileSync(path.join(PUBLIC_DIR, "admin-workspace.mjs"), "utf8");
+  const firebaseSvc = fs.readFileSync(path.join(PUBLIC_DIR, "firebase-service.mjs"), "utf8");
+
+  assert.ok(!mgrWs.includes('id: "mgr-depts"'), "Operations Manager tabs must not expose Departments");
+  assert.ok(!mgrWs.includes('id: "mgr-branches"'), "Operations Manager tabs must not expose Branches & Area Coverage");
+  assert.ok(admWs.includes('id: "adm-branches"'));
+  assert.ok(admWs.includes('id: "adm-partners"'));
+  assert.ok(admWs.includes("renderAdminPartnerSegregationTab"));
+  assert.ok(firebaseSvc.includes("assertAdminActor"));
+  assert.ok(firebaseSvc.includes("export async function adminSegregatePisoWifiPartner("));
+});
+
+test("Realtime Visitors Monitoring summarizes live/idle/offline sessions across Web/Android/Windows and Admin UI renders", () => {
+  const now = 1_800_000_000_000;
+  const sessions = [
+    {
+      id: "web_guest_1",
+      visitorName: "Guest Visitor",
+      visitorRole: "GUEST",
+      platform: "WEB",
+      surface: "STOREFRONT",
+      activeTab: "public-storefront",
+      status: "ONLINE",
+      lastSeenAtMillis: now - 10_000
+    },
+    {
+      id: "and_cust_1",
+      visitorName: "Maria",
+      visitorRole: "CUSTOMER",
+      platform: "ANDROID",
+      surface: "CUSTOMER_WORKSPACE",
+      activeTab: "HOME",
+      status: "ONLINE",
+      lastSeenAtMillis: now - (VISITOR_ONLINE_WINDOW_MILLIS + 15_000) // > 90s -> IDLE
+    },
+    {
+      id: "win_tech_1",
+      visitorName: "Juan Tech",
+      visitorRole: "TECHNICIAN",
+      platform: "WINDOWS",
+      surface: "TECHNICIAN_WORKSPACE",
+      activeTab: "tech-jobs",
+      status: "IDLE",
+      lastSeenAtMillis: now - 20_000
+    },
+    {
+      id: "web_stale_1",
+      visitorName: "Old Visitor",
+      visitorRole: "GUEST",
+      platform: "WEB",
+      surface: "STOREFRONT",
+      status: "ONLINE",
+      lastSeenAtMillis: now - (VISITOR_IDLE_WINDOW_MILLIS + 60_000) // > 5m -> OFFLINE
+    },
+    {
+      id: "and_off_1",
+      visitorName: "Signed Out User",
+      visitorRole: "CUSTOMER",
+      platform: "ANDROID",
+      surface: "CUSTOMER_WORKSPACE",
+      status: "OFFLINE",
+      lastSeenAtMillis: now - 5_000
+    }
+  ];
+
+  assert.equal(getEffectiveVisitorState(sessions[0], now), "ONLINE");
+  assert.equal(getEffectiveVisitorState(sessions[1], now), "IDLE");
+  assert.equal(getEffectiveVisitorState(sessions[2], now), "IDLE");
+  assert.equal(getEffectiveVisitorState(sessions[3], now), "OFFLINE");
+  assert.equal(getEffectiveVisitorState(sessions[4], now), "OFFLINE");
+
+  const summary = summarizeVisitorSessions(sessions, now);
+  assert.equal(summary.liveTotal, 3);
+  assert.equal(summary.onlineCount, 1);
+  assert.equal(summary.idleCount, 2);
+  assert.equal(summary.offlineCount, 2);
+  assert.equal(summary.webCount, 1);
+  assert.equal(summary.androidCount, 1);
+  assert.equal(summary.windowsCount, 1);
+  assert.equal(summary.guestCount, 1);
+  assert.equal(summary.customerCount, 1);
+  assert.equal(summary.techCount, 1);
+  assert.ok(summary.topSurfaces.length >= 1);
+
+  assert.deepEqual(
+    filterVisitorSessions(sessions, { filter: "ALL_LIVE", includeOffline: false, nowMillis: now }).map((s) => s.id),
+    ["web_guest_1", "win_tech_1", "and_cust_1"]
+  );
+  assert.deepEqual(
+    filterVisitorSessions(sessions, { filter: "GUESTS", includeOffline: true, nowMillis: now }).map((s) => s.id),
+    ["web_guest_1", "web_stale_1"]
+  );
+  assert.equal(formatVisitorSurfaceLabel("STOREFRONT", "public-storefront"), "Public Storefront • public-storefront");
+  assert.equal(formatRelativeLastSeen(now - 5_000, now), "Just now");
+  assert.equal(formatRelativeLastSeen(now - 120_000, now), "2m ago");
+
+  // Verify Web modules wire presence heartbeats, subscription, and Admin Monitor UI
+  const appJs = fs.readFileSync(path.join(PUBLIC_DIR, "app.js"), "utf8");
+  const firebaseSvc = fs.readFileSync(path.join(PUBLIC_DIR, "firebase-service.mjs"), "utf8");
+  const admWs = fs.readFileSync(path.join(PUBLIC_DIR, "admin-workspace.mjs"), "utf8");
+
+  assert.ok(firebaseSvc.includes("export async function upsertVisitorSession("));
+  assert.ok(firebaseSvc.includes("export async function adminClearOfflineVisitors("));
+  assert.ok(firebaseSvc.includes('collection(db, "visitor_sessions")'));
+  assert.ok(appJs.includes("syncVisitorPresence"));
+  assert.ok(appJs.includes("onVisitorSessions"));
+  assert.ok(admWs.includes("Realtime Visitors Monitor"));
+  assert.ok(admWs.includes("admClearOfflineVisitorsBtn"));
+  assert.ok(admWs.includes("Live Visitors Now"));
+});
+
+
+
+
+

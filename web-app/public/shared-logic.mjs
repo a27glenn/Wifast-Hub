@@ -12,6 +12,14 @@ export const PRIMARY_ADMIN_EMAIL = "a27glenn@gmail.com";
 export const APP_INVITE_BASE_URL = "https://gen-lang-client-0101998663.web.app";
 export const PRODUCT_SHARE_BASE_URL = "https://gen-lang-client-0101998663.web.app/product";
 
+export {
+  SUPPORTED_LANGUAGES,
+  STORAGE_LANG_PREF_KEY,
+  TRANSLATIONS,
+  normalizeLanguageCode,
+  translateUi
+} from "./i18n.mjs";
+
 export const REPAIR_CATEGORIES = [
   "New Installation",
   "Pisowifi Repair",
@@ -995,6 +1003,258 @@ export function filterOpenJobsForTechnician(openJobs = [], techUid = "", departm
   });
 }
 
+export const AI_UNKNOWN_FALLBACK = "Sorry, it's not in my system.";
+
+export const MANAGER_WORKFLOW_FAQS = [
+  {
+    q: "1. How do customer repair requests reach my Department?",
+    a: "When a customer enters a city or branch name (e.g., Lapu-Lapu City), the system automatically matches active Departments covering that area/category and routes NEW_JOB_PENDING alerts only to that Department's Operations Managers."
+  },
+  {
+    q: "2. How does the Open for Techs -> Tech Claim -> Approve Claim flow work?",
+    a: "Click 'Open for Techs' on a Pending Review job so approved Technicians in your Department can request a claim. Once a technician requests a claim, click 'Approve Claim' (or 'Decline Claim') to assign the job and unlock customer contact details."
+  },
+  {
+    q: "3. How do I edit a job order, schedule status, or remarks?",
+    a: "Click 'Edit' on any job card in Repair Dispatch to open the Job Info & Remarks pop-up. Update Device Model, City/Area, Department, Schedule Status, Delay Remarks, or Latest Notes, then save."
+  },
+  {
+    q: "4. When can a job be marked Completed?",
+    a: "Both Operations Managers/Admins and the assigned Technician can mark a job Completed—even if a quotation is awaiting customer approval—once the work is finished."
+  }
+];
+
+export const PARTNER_MANAGER_WORKFLOW_FAQS = [
+  {
+    q: "1. What can a PisoWiFi Partner Manager manage?",
+    a: "PisoWiFi Partner Managers exclusively oversee PisoWiFi Business Partners, Partner Departments, Machine Maintenance QR codes, Sales Logs, Liability High-Risk alerts, Revenue Performance charts, and Partner Payouts."
+  },
+  {
+    q: "2. How do Revenue Share, Liability & Auto-Payouts work?",
+    a: "Logging gross sales adds the partner's configured share percentage to Earned Share and Liability Balance. Exceeding the High-Risk threshold flags the partner so you can process manual or milestone payouts."
+  },
+  {
+    q: "3. How are QR Machine codes used for maintenance?",
+    a: "Open a Partner and generate or download their unique PNG Machine QR code (WFP-XXXXXX). Technicians and customers can scan that QR code when booking preventive maintenance or repair requests."
+  }
+];
+
+export const TECHNICIAN_WORKFLOW_FAQS = [
+  {
+    q: "1. How do I claim a job from the Open Jobs Board?",
+    a: "Open 'Open Jobs Board', review available jobs routed to your department/area, and click 'Accept / Request Claim'. Your claim becomes PENDING Manager/Admin approval; once approved, it appears under 'My Assigned Jobs'."
+  },
+  {
+    q: "2. How do quotations, invoice updates, and Mark Completed work?",
+    a: "Send live GPS arrival updates (On the Way, Near Location, Arrived), move to Inspection, and submit a Quotation. You can mark a job Completed at any time once repair work is finished—even while customer quotation approval is pending."
+  },
+  {
+    q: "3. How are my commissions and payouts calculated?",
+    a: "Platform commission applies strictly to Labor charges; Parts, Travel, and Other fees go 100% to the technician. Completed jobs create commission ledger entries eligible for Payout requests."
+  }
+];
+
+function normalizeGeoToken(s = "") {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function areaTextMatchesTarget(haystackRaw = "", needleRaw = "") {
+  const hay = normalizeGeoToken(haystackRaw);
+  const needle = normalizeGeoToken(needleRaw);
+  if (!hay || !needle) return false;
+  if (hay.includes(needle) || needle.includes(hay)) return true;
+  const hayWords = hay.split(" ").filter((w) => w.length >= 3 && !["city", "branch", "department", "dept", "hub", "area", "metro"].includes(w));
+  const needleWords = needle.split(" ").filter((w) => w.length >= 3 && !["city", "branch", "department", "dept", "hub", "area", "metro"].includes(w));
+  return needleWords.some((nw) => hayWords.includes(nw));
+}
+
+export function resolveDepartmentAndBranchForRepair({
+  category = "",
+  cityArea = "",
+  fullAddress = "",
+  departments = [],
+  branches = []
+} = {}) {
+  const activeDepts = (Array.isArray(departments) ? departments : []).filter((d) => d && d.active !== false);
+  const branchInfo = findNearestBranchForArea(branches, cityArea || fullAddress);
+  const matchedBranch = branchInfo?.covered ? branchInfo.branch : null;
+  const searchTerms = [cityArea, fullAddress, matchedBranch?.name, matchedBranch?.cityArea].filter(Boolean);
+  const jobCat = String(category || "").trim().toLowerCase();
+
+  // 1. Prioritize Departments explicitly covering the mentioned City or Branch name
+  const cityMatchedDepts = activeDepts.filter((dept) => {
+    const areaFields = [
+      ...(Array.isArray(dept.serviceAreas) ? dept.serviceAreas : []),
+      dept.name,
+      dept.description
+    ].filter(Boolean);
+    return searchTerms.some((term) => areaFields.some((af) => areaTextMatchesTarget(term, af)));
+  });
+
+  if (cityMatchedDepts.length > 0) {
+    const catRefined =
+      cityMatchedDepts.find((d) =>
+        getDeptCategories(d).some((c) => {
+          const lc = String(c || "").trim().toLowerCase();
+          return lc === "all" || (jobCat && lc === jobCat);
+        })
+      ) || cityMatchedDepts[0];
+    return {
+      departmentId: catRefined.id || "",
+      department: catRefined,
+      branchId: matchedBranch?.id || "",
+      branch: matchedBranch,
+      matchedBy: "CITY_OR_BRANCH"
+    };
+  }
+
+  // 2. Fallback to active Department matching category
+  const catMatchedDept =
+    activeDepts.find((d) =>
+      getDeptCategories(d).some((c) => {
+        const lc = String(c || "").trim().toLowerCase();
+        return lc === "all" || (jobCat && lc === jobCat);
+      })
+    ) || null;
+
+  return {
+    departmentId: catMatchedDept?.id || "",
+    department: catMatchedDept,
+    branchId: matchedBranch?.id || "",
+    branch: matchedBranch,
+    matchedBy: catMatchedDept ? "CATEGORY" : "NONE"
+  };
+}
+
+export function resolveManagerRecipientUidsForRepair({
+  jobDepartmentId = "",
+  department = null,
+  departments = [],
+  managers = [],
+  excludeUid = ""
+} = {}) {
+  const activeOpsMgrs = (Array.isArray(managers) ? managers : []).filter(
+    (m) =>
+      m &&
+      String(m.status || "").toUpperCase() === "ACTIVE" &&
+      resolveManagerType(m) !== "PISOWIFI_PARTNER" &&
+      m.uid &&
+      m.uid !== excludeUid
+  );
+  if (activeOpsMgrs.length === 0) return [];
+
+  const targetDept =
+    department ||
+    (jobDepartmentId ? (Array.isArray(departments) ? departments : []).find((d) => d && d.id === jobDepartmentId) : null);
+
+  if (targetDept && Array.isArray(targetDept.managerEmails) && targetDept.managerEmails.length > 0) {
+    const allowedEmails = new Set(targetDept.managerEmails.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean));
+    const deptUids = [
+      ...new Set(
+        activeOpsMgrs
+          .filter((m) => allowedEmails.has(String(m.email || "").trim().toLowerCase()))
+          .map((m) => m.uid)
+      )
+    ];
+    if (deptUids.length > 0) return deptUids.slice(0, 20);
+  }
+
+  return [...new Set(activeOpsMgrs.map((m) => m.uid))].slice(0, 20);
+}
+
+const STAFF_ONLY_NOTIFICATION_TYPES = new Set([
+  "NEW_JOB_PENDING",
+  "TECH_CLAIM_APPROVAL",
+  "AFFILIATE_PAYOUT_REQUEST",
+  "PARTNER_HIGH_RISK",
+  "TECH_ASSIGNED",
+  "JOB_CLAIM_DECLINED",
+  "PRODUCT_DELIVERY_ASSIGNED",
+  "PARTNER_COLLECTOR_PENDING",
+  "PARTNER_COLLECTOR_APPROVED",
+  "PARTNER_COLLECTOR_REJECTED"
+]);
+
+const PARTNER_MANAGER_NOTIFICATION_TYPES = new Set([
+  "PARTNER_HIGH_RISK",
+  "PARTNER_SALES_LOG",
+  "PARTNER_PAYOUT_PROCESSED",
+  "PARTNER_PAYOUT_PAID",
+  "COLLECTION_SCHEDULED",
+  "COLLECTION_REPORTED",
+  "PARTNER_COLLECTION_SCHEDULED",
+  "PARTNER_COLLECTION_REPORTED",
+  "PARTNER_RATE_UPDATED",
+  "PARTNER_COLLECTOR_PENDING",
+  "PARTNER_COLLECTOR_APPROVED",
+  "PARTNER_COLLECTOR_REJECTED"
+]);
+
+const PARTNER_COLLECTOR_NOTIFICATION_TYPES = new Set([
+  "COLLECTION_SCHEDULED",
+  "COLLECTION_REPORTED",
+  "PARTNER_COLLECTION_SCHEDULED",
+  "PARTNER_COLLECTION_REPORTED",
+  "PARTNER_COLLECTOR_APPROVED",
+  "PARTNER_COLLECTOR_REJECTED"
+]);
+
+export function filterNotificationsForWorkspace(
+  notifications = [],
+  { workspaceMode = "CUSTOMER", uid = "", customerJobs = [], allJobs = [], customerOrders = [], allOrders = [] } = {}
+) {
+  const list = Array.isArray(notifications) ? notifications : [];
+  if (workspaceMode === "ADMIN") return list;
+
+  const myJobIds = new Set((Array.isArray(customerJobs) ? customerJobs : []).filter((j) => !uid || j.customerId === uid).map((j) => j.id));
+  const otherJobIds = new Set(
+    (Array.isArray(allJobs) ? allJobs : []).filter((j) => uid && j.customerId && j.customerId !== uid).map((j) => j.id)
+  );
+  const otherOrderIds = new Set(
+    (Array.isArray(allOrders) ? allOrders : []).filter((o) => uid && o.customerId && o.customerId !== uid).map((o) => o.id)
+  );
+  const myOrderIds = new Set(
+    (Array.isArray(customerOrders) ? customerOrders : []).filter((o) => !uid || o.customerId === uid).map((o) => o.id)
+  );
+
+  if (workspaceMode === "CUSTOMER") {
+    return list.filter((n) => {
+      const type = String(n?.type || "").trim().toUpperCase();
+      if (STAFF_ONLY_NOTIFICATION_TYPES.has(type)) return false;
+      const relId = String(n?.relatedJobId || "").trim();
+      if (relId) {
+        if (myJobIds.has(relId) || myOrderIds.has(relId)) return true;
+        if (otherJobIds.has(relId) || otherOrderIds.has(relId)) return false;
+      }
+      return true;
+    });
+  }
+
+  if (workspaceMode === "PARTNER_MANAGER") {
+    return list.filter((n) => {
+      const type = String(n?.type || "").trim().toUpperCase();
+      if (["NEW_JOB_PENDING", "TECH_CLAIM_APPROVAL", "TECH_ASSIGNED", "JOB_CLAIM_DECLINED", "PRODUCT_DELIVERY_ASSIGNED"].includes(type)) {
+        return false;
+      }
+      if (PARTNER_MANAGER_NOTIFICATION_TYPES.has(type)) return true;
+      return !STAFF_ONLY_NOTIFICATION_TYPES.has(type) || type === "PARTNER_HIGH_RISK";
+    });
+  }
+
+  if (workspaceMode === "PARTNER_COLLECTOR") {
+    return list.filter((n) => {
+      const type = String(n?.type || "").trim().toUpperCase();
+      return PARTNER_COLLECTOR_NOTIFICATION_TYPES.has(type);
+    });
+  }
+
+  return list;
+}
+
 export function answerRepairAiAssistantQuery({
   prompt = "",
   products = [],
@@ -1013,13 +1273,13 @@ export function answerRepairAiAssistantQuery({
   }
 
   const catMatches = [
-    { keys: ["pisowifi", "piso wifi", "orange pi", "lpbo", "ado", "portal", "coinslot", "mikrotik", "voucher", "hotspot"], cat: "Pisowifi Repair" },
-    { keys: ["tubig", "water", "vendo", "dispense", "pump", "solenoid", "atm"], cat: "Tubig Machine Repair" },
-    { keys: ["aircon", "ac", "cool", "freon", "drip", "split", "window", "capacitor"], cat: "Aircon Repair" },
-    { keys: ["phone", "cellphone", "lcd", "oled", "screen", "battery", "charging"], cat: "Cellphone Repair" },
-    { keys: ["pc", "laptop", "computer", "windows", "reformat", "ram", "ssd", "display", "bsod"], cat: "Computer Repair" },
-    { keys: ["cctv", "printer", "tv", "amplifier", "inverter", "board"], cat: "Electronics Repair" },
-    { keys: ["install", "setup", "cabling", "new setup", "mesh"], cat: "New Installation" }
+    { keys: ["pisowifi", "piso wifi", "orange pi", "lpbo", "lpb", "ado", "pisofi", "portal", "coinslot", "mikrotik", "voucher", "hotspot", "sub-vendo", "sub vendo"], cat: "Pisowifi Repair" },
+    { keys: ["tubig", "water vendo", "water", "dispense", "pump", "solenoid", "atm tubig"], cat: "Tubig Machine Repair" },
+    { keys: ["aircon", "air con", "cool", "freon", "split", "window type", "compressor", "capacitor"], cat: "Aircon Repair" },
+    { keys: ["cellphone", "smartphone", "iphone", "android", "lcd", "oled", "charging port"], cat: "Cellphone Repair" },
+    { keys: ["laptop", "desktop", "computer", "windows", "reformat", "ram", "ssd", "bsod"], cat: "Computer Repair" },
+    { keys: ["cctv", "printer", "amplifier", "inverter", "circuit board"], cat: "Electronics Repair" },
+    { keys: ["install", "installation", "cabling", "new setup", "mesh"], cat: "New Installation" }
   ];
 
   let matchedCat = "";
@@ -1038,17 +1298,22 @@ export function answerRepairAiAssistantQuery({
     ) ||
     null;
 
+  const queryTokens = q
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 3 && !["the", "for", "and", "how", "what", "why", "who", "when", "where", "can", "you", "does", "with", "that", "this", "are", "was", "have"].includes(tok));
+
   const matchedProducts = (Array.isArray(products) ? products : [])
     .filter((p) => p?.active && Number(p?.stockCount || 0) > 0)
     .filter((p) => {
       const hay = `${p.name || ""} ${p.category || ""} ${p.description || ""}`.toLowerCase();
-      return q.split(/\s+/).some((tok) => tok.length >= 3 && hay.includes(tok));
+      return queryTokens.some((tok) => hay.includes(tok));
     })
     .slice(0, 3);
 
   const matchedFaq = FAQ_ITEMS.find((f) => {
     const hay = `${f.question} ${f.answer} ${f.topic}`.toLowerCase();
-    return q.split(/\s+/).some((tok) => tok.length >= 4 && hay.includes(tok));
+    return queryTokens.some((tok) => tok.length >= 4 && hay.includes(tok));
   });
 
   const parts = [];
@@ -1057,55 +1322,81 @@ export function answerRepairAiAssistantQuery({
   if (matchedEstimate) {
     const firstIssue = matchedEstimate.issues[0];
     const est = estimateServiceCost(matchedEstimate.deviceType, firstIssue.issueTitle);
-    parts.push(
-      `Category: ${matchedEstimate.repairCategory} (${matchedEstimate.deviceType}).`
-    );
+    parts.push(`Category: ${matchedEstimate.repairCategory} (${matchedEstimate.deviceType}).`);
     parts.push(
       `Typical ${firstIssue.issueTitle} estimate: ${formatCentavos(est.totalMinCentavos)} – ${formatCentavos(est.totalMaxCentavos)} (${est.turnaround}). ${est.notes}`
     );
     matchedCat = matchedEstimate.repairCategory;
   }
 
-  if (matchedFaq) {
-    parts.push(`Tip (${matchedFaq.topic}): ${matchedFaq.answer}`);
+  if (q.includes("warranty") || q.includes("guarantee")) {
+    parts.push("Standard WiFast service warranty is 30 days on completed workmanship and documented spare parts.");
   }
 
-  if (q.includes("gcash") || q.includes("pay") || q.includes("cash") || q.includes("invoice")) {
+  if (q.includes("branch") || q.includes("department") || q.includes("city") || q.includes("area") || q.includes("lapu")) {
+    parts.push("WiFast automatically routes repair orders to the active Branch and Department assigned to your city/area (for example, Lapu-Lapu City requests go straight to the Lapu-Lapu City Department Manager).");
+  }
+
+  if (q.includes("commission") || q.includes("payout") || q.includes("technician") || q.includes("claim")) {
+    const rate = Number(platformSettings?.commissionRatePercent ?? 20);
+    parts.push(`WiFast applies the ${rate}% platform fee strictly to Labor charges (Parts & Travel go 100% to the technician). Open jobs claimed by a technician require Manager/Admin approval before customer contact unlocks.`);
+  }
+
+  if (q.includes("partner") || q.includes("qr") || q.includes("maintenance schedule")) {
+    parts.push("PisoWiFi Partners receive revenue share logs, liability tracking, and unique machine QR codes (WFP-XXXXXX) that technicians and customers scan to book maintenance quickly.");
+  }
+
+  if (q.includes("gcash") || q.includes("payment") || q.includes("pay") || q.includes("cash") || q.includes("invoice")) {
     const methods = (platformSettings?.paymentMethods || ["Cash", "GCash", "Bank Transfer"]).join(", ");
-    parts.push(`Accepted payment methods: ${methods}. After your technician sends an itemized quotation and invoice, you can upload your payment reference inside My Repairs.`);
+    parts.push(`Accepted payment methods: ${methods}. After your technician sends an itemized quotation and invoice, upload your reference and receipt photo inside My Repairs.`);
     suggestedAction = "OPEN_ESTIMATOR";
   }
 
-  if (q.includes("buy") || q.includes("shop") || q.includes("part") || q.includes("price") || matchedProducts.length > 0) {
+  if (q.includes("buy") || q.includes("shop") || q.includes("part") || q.includes("order") || matchedProducts.length > 0) {
     if (matchedProducts.length > 0) {
       const prodList = matchedProducts
         .map((p) => `${p.name} (${formatCentavos(p.priceCentavos)})`)
         .join(", ");
       parts.push(`Available in Parts & Tech Shop: ${prodList}.`);
       suggestedAction = "OPEN_SHOP";
-    } else if (q.includes("shop") || q.includes("part")) {
+    } else if (q.includes("shop") || q.includes("part") || q.includes("order")) {
       suggestedAction = "OPEN_SHOP";
       parts.push("You can browse PisoWiFi kits, coinslots, routers, and spare parts directly in the Parts & Tech Shop.");
     }
   }
 
-  if (q.includes("estimate") || q.includes("cost") || q.includes("how much") || q.includes("magkano")) {
-    if (!matchedEstimate) {
-      parts.push(
-        `Standard labor starts around ${formatCentavos(platformSettings?.defaultLaborCentavos || 70000)} plus parts & travel. Use the Cost Estimator tab for an exact breakdown.`
-      );
-    }
+  if (q.includes("estimate") || q.includes("repair rate") || q.includes("service fee") || q.includes("installation") || q.includes("how much") || q.includes("magkano")) {
+    const laborPhp = formatCentavos(platformSettings?.defaultLaborCentavos || 70000);
+    const installPhp = formatCentavos(platformSettings?.defaultInstallationCentavos || 150000);
+    parts.push(
+      `WiFast base repair service starts at ${laborPhp} and new installation starts at ${installPhp} (plus parts & travel as quoted). Check the Service Cost Estimator for an itemized breakdown.`
+    );
     suggestedAction = "OPEN_ESTIMATOR";
   }
 
+  if (matchedFaq && parts.length === 0) {
+    parts.push(`Tip (${matchedFaq.topic}): ${matchedFaq.answer}`);
+  } else if (matchedFaq && parts.length > 0) {
+    parts.push(`FAQ (${matchedFaq.topic}): ${matchedFaq.answer}`);
+  }
+
+  if (q.includes("wifast") || q.includes("repair") || q.includes("book")) {
+    if (parts.length === 0) {
+      const catList = (Array.isArray(categories) && categories.length > 0
+        ? categories.map((c) => c.name || c)
+        : REPAIR_CATEGORIES
+      ).slice(0, 8).join(", ");
+      parts.push(`WiFast supports service bookings and parts orders across: ${catList}.`);
+    }
+  }
+
   if (parts.length === 0) {
-    const catList = (Array.isArray(categories) && categories.length > 0
-      ? categories.map((c) => c.name || c)
-      : REPAIR_CATEGORIES
-    ).slice(0, 8).join(", ");
-    parts.push(
-      `I can help diagnose hardware issues, estimate repair fees, or match spare parts across: ${catList}. Try asking e.g. "How much for PisoWiFi SD card repair?", "Aircon not cooling", or "Buy coinslot".`
-    );
+    return {
+      replyText: AI_UNKNOWN_FALLBACK,
+      suggestedCategory: "",
+      suggestedProductIds: [],
+      suggestedAction: "NONE"
+    };
   }
 
   return {
@@ -1778,4 +2069,565 @@ export function buildRepairSummaryPrintHtml(job = {}, ledger = null, surveys = [
 ${surveyLines ? `<h3>Stage Satisfaction Surveys</h3><ul>${surveyLines}</ul>` : ""}
 </body></html>`;
 }
+
+export function canAdminApproveJob(job = {}) {
+  const status = String(job?.status || "").toUpperCase();
+  if (!status || ["COMPLETED", "CUSTOMER_CONFIRMED", "CLOSED", "CANCELLED"].includes(status)) {
+    return false;
+  }
+  return status !== "APPROVED" || String(job?.managerApprovalStatus || "").toUpperCase() === "PENDING";
+}
+
+export function hasCustomerRecordedPayment(job = {}) {
+  return ["PARTIAL", "PAID", "VERIFIED"].includes(String(job?.paymentStatus || "").toUpperCase());
+}
+
+export function canTechnicianMarkCompleted(job = {}) {
+  const status = String(job?.status || "").toUpperCase();
+  if ([
+    "INSPECTION",
+    "QUOTATION_SUBMITTED",
+    "AWAITING_APPROVAL",
+    "APPROVED",
+    "AWAITING_PARTS",
+    "IN_PROGRESS"
+  ].includes(status)) {
+    return true;
+  }
+  return hasCustomerRecordedPayment(job) && ["ACCEPTED", "DISPUTED"].includes(status);
+}
+
+export const MAX_COLLECTORS_PER_PARTNER_MANAGER = 2;
+
+export function resolveCollectorSaveStatus({
+  requestedStatus = "ACTIVE",
+  actorRole = "MANAGER",
+  existingStatus = ""
+} = {}) {
+  const validStatuses = ["PENDING", "ACTIVE", "SUSPENDED", "REJECTED"];
+  const reqUpper = String(requestedStatus || "").trim().toUpperCase();
+  const prevUpper = String(existingStatus || "").trim().toUpperCase();
+  const roleUpper = String(actorRole || "MANAGER").trim().toUpperCase();
+  if (roleUpper === "ADMIN" || roleUpper === "CO_ADMIN") {
+    return validStatuses.includes(reqUpper) ? reqUpper : "ACTIVE";
+  }
+  if (!prevUpper) {
+    return "PENDING";
+  }
+  if (prevUpper === "ACTIVE" && reqUpper === "SUSPENDED") {
+    return "SUSPENDED";
+  }
+  if (["PENDING", "SUSPENDED", "REJECTED"].includes(prevUpper) && reqUpper === "PENDING") {
+    return "PENDING";
+  }
+  return validStatuses.includes(prevUpper) ? prevUpper : "PENDING";
+}
+
+export function formatShortDate(millisOrTimestamp) {
+  if (!millisOrTimestamp) return "Not dated";
+  const ms =
+    typeof millisOrTimestamp === "number"
+      ? millisOrTimestamp
+      : millisOrTimestamp?.seconds
+      ? millisOrTimestamp.seconds * 1000
+      : Number(millisOrTimestamp) || 0;
+  if (!ms || ms <= 0) return "Not dated";
+  try {
+    return new Date(ms).toLocaleDateString("en-PH", {
+      year: "numeric",
+      month: "short",
+      day: "numeric"
+    });
+  } catch {
+    return new Date(ms).toISOString().slice(0, 10);
+  }
+}
+
+export function parseDateInputToMillis(dateStr, fallbackMs = Date.now()) {
+  const clean = String(dateStr || "").trim();
+  if (!clean) return fallbackMs;
+  const parsed = Date.parse(`${clean}T12:00:00`);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackMs;
+}
+
+export function computeCollectionBreakdown({
+  grossSalesCentavos = 0,
+  billsCentavos = 0,
+  sharePercent = 60
+} = {}) {
+  const safeGross = Math.max(0, Math.trunc(Number(grossSalesCentavos) || 0));
+  const safeBills = Math.max(0, Math.trunc(Number(billsCentavos) || 0));
+  const netCollectibleCentavos = Math.max(0, safeGross - safeBills);
+  const clampedPct = Math.min(95, Math.max(0, Number(sharePercent) || 0));
+  const customerShareCentavos = Math.round((netCollectibleCentavos * clampedPct) / 100);
+  const companyShareCentavos = Math.max(0, netCollectibleCentavos - customerShareCentavos);
+  return {
+    grossSalesCentavos: safeGross,
+    billsCentavos: safeBills,
+    netCollectibleCentavos,
+    sharePercent: clampedPct,
+    customerShareCentavos,
+    companyShareCentavos
+  };
+}
+
+export function resolveRecordTimestampMillis(rec = {}) {
+  if (!rec) return 0;
+  const candidates = [
+    rec.collectedDateMillis,
+    rec.logDateMillis,
+    rec.paidAtMillis,
+    rec.paidDateMillis,
+    rec.scheduledDateMillis,
+    rec.shareUpdatedAtMillis
+  ];
+  for (const val of candidates) {
+    const n = Number(val) || 0;
+    if (n > 0) return n;
+  }
+  if (rec.createdAt?.seconds) return rec.createdAt.seconds * 1000;
+  if (Number(rec.createdAt) > 0) return Number(rec.createdAt);
+  if (rec.updatedAt?.seconds) return rec.updatedAt.seconds * 1000;
+  return 0;
+}
+
+export function filterPartnerHistoryAfterReset(items = [], resetAtMillis = 0) {
+  const cutoff = Math.max(0, Number(resetAtMillis) || 0);
+  const list = Array.isArray(items) ? items : [];
+  if (cutoff <= 0) return list;
+  return list.filter((item) => {
+    const createdMs = item?.createdAt?.seconds
+      ? item.createdAt.seconds * 1000
+      : Number(item?.createdAt) || 0;
+    const effectiveMs = Math.max(resolveRecordTimestampMillis(item), createdMs);
+    return effectiveMs > cutoff;
+  });
+}
+
+export function resolvePayoutGrossCentavos(payout = {}, fallbackSharePercent = 60) {
+  if (!payout) return 0;
+  const explicit = Math.trunc(Number(payout.grossSalesCentavos ?? payout.grossCentavos ?? 0) || 0);
+  if (explicit > 0) return explicit;
+  const amt = Math.trunc(Number(payout.amountCentavos ?? payout.shareAmountCentavos ?? payout.shareEarnedCentavos ?? 0) || 0);
+  const pct = Number(payout.sharePercent ?? fallbackSharePercent ?? 60);
+  if (amt > 0 && Number.isFinite(pct) && pct > 0) {
+    return Math.round((amt * 100) / pct);
+  }
+  return 0;
+}
+
+export function summarizePartnerHistory(entries = []) {
+  const list = Array.isArray(entries) ? entries : [];
+  let totalGrossCentavos = 0;
+  let totalSharedCentavos = 0;
+  let totalBillsCentavos = 0;
+  for (const e of list) {
+    totalGrossCentavos += Math.max(0, Math.trunc(Number(e?.grossCentavos ?? e?.grossSalesCentavos ?? 0) || 0));
+    totalSharedCentavos += Math.max(0, Math.trunc(Number(e?.shareAmountCentavos ?? e?.shareEarnedCentavos ?? 0) || 0));
+    totalBillsCentavos += Math.max(0, Math.trunc(Number(e?.billsCentavos ?? 0) || 0));
+  }
+  return { totalGrossCentavos, totalSharedCentavos, totalBillsCentavos };
+}
+
+export function buildUnifiedPartnerHistory({
+  salesLogs = [],
+  payouts = [],
+  collections = [],
+  resetAtMillis = 0
+} = {}) {
+  const filteredLogs = filterPartnerHistoryAfterReset(salesLogs, resetAtMillis);
+  const filteredPayouts = filterPartnerHistoryAfterReset(payouts, resetAtMillis);
+  const filteredCollections = filterPartnerHistoryAfterReset(collections, resetAtMillis);
+
+  const collectionIds = new Set(filteredCollections.map((c) => c.id).filter(Boolean));
+  const entries = [];
+  for (const col of filteredCollections) {
+    const typeLabel = col.status === "SCHEDULED" ? "Scheduled Coin Collection" : "Collector Coin Report";
+    const gross = Number(col.grossSalesCentavos) || 0;
+    const bills = Number(col.billsCentavos) || 0;
+    const shared = Number(col.customerShareCentavos) || 0;
+    entries.push({
+      id: `col_${col.id}`,
+      rawId: col.id,
+      type: "COLLECTION",
+      kind: "COLLECTION",
+      typeLabel,
+      label: typeLabel,
+      dateMillis: resolveRecordTimestampMillis(col),
+      scheduledDateMillis: Number(col.scheduledDateMillis) || 0,
+      grossCentavos: gross,
+      grossSalesCentavos: gross,
+      billsCentavos: bills,
+      shareAmountCentavos: shared,
+      shareEarnedCentavos: shared,
+      sharePercent: Number(col.sharePercent) || 0,
+      actorName: col.collectorName || col.collectorEmail || "Collector",
+      notes: col.notes || "",
+      status: col.status || "COLLECTED",
+      partnerCode: col.partnerCode || ""
+    });
+  }
+  for (const log of filteredLogs) {
+    if (log.collectionId && collectionIds.has(log.collectionId)) continue;
+    const isRate = log.sourceType === "RATE_UPDATE";
+    const type = isRate ? "SHARE_RATE" : "SALE_SHARE";
+    const kind = isRate ? "RATE_UPDATE" : "SALES_LOG";
+    const typeLabel = isRate
+      ? "Share Rate Updated"
+      : log.sourceType === "COLLECTOR"
+      ? "Collector Sales Share"
+      : "Sales & Share Logged";
+    const gross = Number(log.grossSalesCentavos) || 0;
+    const bills = Number(log.billsCentavos) || 0;
+    const shared = Number(log.shareEarnedCentavos) || 0;
+    entries.push({
+      id: `log_${log.id}`,
+      rawId: log.id,
+      type,
+      kind,
+      typeLabel,
+      label: typeLabel,
+      dateMillis: resolveRecordTimestampMillis(log),
+      scheduledDateMillis: Number(log.scheduledDateMillis) || 0,
+      grossCentavos: gross,
+      grossSalesCentavos: gross,
+      billsCentavos: bills,
+      shareAmountCentavos: shared,
+      shareEarnedCentavos: shared,
+      sharePercent: Number(log.sharePercent) || 0,
+      actorName: log.collectorName || log.recordedByName || "Partner Manager",
+      notes: log.description || "",
+      status: "RECORDED",
+      partnerCode: log.partnerCode || ""
+    });
+  }
+  for (const pay of filteredPayouts) {
+    const shared = Number(pay.amountCentavos) || 0;
+    const gross = resolvePayoutGrossCentavos(pay, pay.sharePercent);
+    const typeLabel = "Share Payout Sent";
+    entries.push({
+      id: `pay_${pay.id}`,
+      rawId: pay.id,
+      type: "PAYOUT",
+      kind: "PAYOUT",
+      typeLabel,
+      label: typeLabel,
+      dateMillis: resolveRecordTimestampMillis(pay),
+      scheduledDateMillis: 0,
+      grossCentavos: gross,
+      grossSalesCentavos: gross,
+      billsCentavos: 0,
+      shareAmountCentavos: shared,
+      shareEarnedCentavos: shared,
+      sharePercent: Number(pay.sharePercent) || 0,
+      actorName: pay.processedByName || "Partner Manager",
+      notes: `${pay.method || "Payout"} ${pay.referenceNumber ? `Ref: ${pay.referenceNumber}` : ""} ${pay.notes || ""}`.trim(),
+      status: pay.status || "PAID",
+      partnerCode: pay.partnerCode || ""
+    });
+  }
+  return entries.sort((a, b) => (b.dateMillis || 0) - (a.dateMillis || 0));
+}
+
+export function shouldReturnJobToOpenOnScheduleChange(
+  actorRole = "TECHNICIAN",
+  scheduleStatus = "ON_SCHEDULE",
+  rescheduledByCustomer = false
+) {
+  const roleUpper = String(actorRole || "").trim().toUpperCase();
+  const statusUpper = String(scheduleStatus || "").trim().toUpperCase();
+  return (
+    roleUpper === "TECHNICIAN" &&
+    (["RESCHEDULED", "DELAYED"].includes(statusUpper) || Boolean(rescheduledByCustomer))
+  );
+}
+
+export function areaTokenMatches(candidate = "", targetArea = "") {
+  const cand = String(candidate || "").trim().toLowerCase();
+  const targ = String(targetArea || "").trim().toLowerCase();
+  if (!cand || !targ) return false;
+  if (cand === targ || cand.includes(targ) || targ.includes(cand)) return true;
+  const norm = (s) => s.replace(/\bcity\b/gi, "").replace(/[^a-z0-9]+/gi, " ").trim();
+  const cNorm = norm(cand);
+  const tNorm = norm(targ);
+  return Boolean(cNorm && tNorm && (cNorm === tNorm || cNorm.includes(tNorm) || tNorm.includes(cNorm)));
+}
+
+export function resolvePartnerAssignmentForArea({
+  cityArea = "",
+  partnerDepartments = [],
+  branches = [],
+  partnerManagers = []
+} = {}) {
+  const area = String(cityArea || "").trim();
+  const depts = Array.isArray(partnerDepartments) ? partnerDepartments.filter((d) => d && d.active !== false) : [];
+  const activeBranches = Array.isArray(branches) ? branches.filter((b) => b && b.active !== false) : [];
+  const mgrList = Array.isArray(partnerManagers) ? partnerManagers : [];
+
+  const matchedDept = area
+    ? depts.find(
+        (d) =>
+          (Array.isArray(d.coverageAreas) && d.coverageAreas.some((a) => areaTokenMatches(a, area))) ||
+          areaTokenMatches(d.branchName, area) ||
+          areaTokenMatches(d.name, area)
+      ) || null
+    : null;
+
+  const matchedBranch = area
+    ? activeBranches.find(
+        (b) =>
+          areaTokenMatches(b.cityArea, area) ||
+          (Array.isArray(b.coverageAreas) && b.coverageAreas.some((a) => areaTokenMatches(a, area))) ||
+          areaTokenMatches(b.name, area)
+      ) ||
+      (matchedDept?.branchId ? activeBranches.find((b) => b.id === matchedDept.branchId) || null : null)
+    : null;
+
+  const deptViaBranch =
+    !matchedDept && matchedBranch
+      ? depts.find(
+          (d) =>
+            d.branchId === matchedBranch.id ||
+            (Array.isArray(d.coverageAreas) && d.coverageAreas.some((a) => areaTokenMatches(a, matchedBranch.cityArea)))
+        ) || null
+      : matchedDept;
+
+  const resolvedMgrEmail =
+    (deptViaBranch?.managerEmails || []).find((e) => String(e || "").trim())?.trim().toLowerCase() ||
+    (matchedBranch?.partnerManagerEmails || []).find((e) => String(e || "").trim())?.trim().toLowerCase() ||
+    "";
+  const resolvedMgr = resolvedMgrEmail
+    ? mgrList.find((m) => String(m?.email || "").trim().toLowerCase() === resolvedMgrEmail)
+    : null;
+  const resolvedMgrName = resolvedMgrEmail
+    ? String(resolvedMgr?.displayName || "").trim() || resolvedMgrEmail.split("@")[0]
+    : "";
+
+  return {
+    departmentId: deptViaBranch?.id || "",
+    branchId: matchedBranch?.id || deptViaBranch?.branchId || "",
+    branchName: matchedBranch?.name || deptViaBranch?.branchName || "",
+    assignedManagerEmail: resolvedMgrEmail,
+    assignedManagerName: resolvedMgrName
+  };
+}
+
+export function doesPartnerManagerOwnPartner({
+  managerEmail = "",
+  isAdmin = false,
+  partner = {},
+  partnerDepartments = [],
+  branches = []
+} = {}) {
+  if (isAdmin) return true;
+  const normEmail = String(managerEmail || "").trim().toLowerCase();
+  if (!normEmail) return false;
+
+  const assignedEmail = String(partner?.assignedManagerEmail || "").trim().toLowerCase();
+  if (assignedEmail) {
+    return assignedEmail === normEmail;
+  }
+
+  const depts = Array.isArray(partnerDepartments) ? partnerDepartments : [];
+  const brs = Array.isArray(branches) ? branches : [];
+
+  if (partner?.departmentId) {
+    const dept = depts.find((d) => d.id === partner.departmentId);
+    if (dept) {
+      return (dept.managerEmails || []).some((e) => String(e || "").trim().toLowerCase() === normEmail);
+    }
+  }
+
+  if (partner?.branchId) {
+    const branch = brs.find((b) => b.id === partner.branchId);
+    if (branch && (branch.partnerManagerEmails || []).some((e) => String(e || "").trim().toLowerCase() === normEmail)) {
+      return true;
+    }
+    const linkedDept = depts.find((d) => d.branchId === partner.branchId);
+    if (linkedDept && (linkedDept.managerEmails || []).some((e) => String(e || "").trim().toLowerCase() === normEmail)) {
+      return true;
+    }
+  }
+
+  if (partner?.cityArea) {
+    const matchingDepts = depts.filter(
+      (d) =>
+        d &&
+        d.active !== false &&
+        ((Array.isArray(d.coverageAreas) && d.coverageAreas.some((a) => areaTokenMatches(a, partner.cityArea))) ||
+          areaTokenMatches(d.branchName, partner.cityArea))
+    );
+    if (matchingDepts.length > 0) {
+      return matchingDepts.some((d) => (d.managerEmails || []).some((e) => String(e || "").trim().toLowerCase() === normEmail));
+    }
+    const matchingBranches = brs.filter(
+      (b) =>
+        b &&
+        b.active !== false &&
+        (areaTokenMatches(b.cityArea, partner.cityArea) ||
+          (Array.isArray(b.coverageAreas) && b.coverageAreas.some((a) => areaTokenMatches(a, partner.cityArea))))
+    );
+    if (matchingBranches.length > 0) {
+      return matchingBranches.some((b) =>
+        (b.partnerManagerEmails || []).some((e) => String(e || "").trim().toLowerCase() === normEmail)
+      );
+    }
+  }
+  return false;
+}
+
+export function filterPartnersForPartnerManager({
+  managerEmail = "",
+  isAdmin = false,
+  partners = [],
+  partnerDepartments = [],
+  branches = []
+} = {}) {
+  const list = Array.isArray(partners) ? partners : [];
+  if (isAdmin) return list;
+  return list.filter((partner) =>
+    doesPartnerManagerOwnPartner({
+      managerEmail,
+      isAdmin: false,
+      partner,
+      partnerDepartments,
+      branches
+    })
+  );
+}
+
+export const VISITOR_ONLINE_WINDOW_MILLIS = 90_000;
+export const VISITOR_IDLE_WINDOW_MILLIS = 5 * 60_000;
+
+export function getEffectiveVisitorState(session = {}, nowMillis = Date.now()) {
+  const rawStatus = String(session?.status || "").trim().toUpperCase();
+  if (rawStatus === "OFFLINE") return "OFFLINE";
+  const lastSeen = Number(session?.lastSeenAtMillis || 0);
+  if (lastSeen <= 0) return rawStatus === "IDLE" ? "IDLE" : "ONLINE";
+  const age = Math.max(0, Number(nowMillis) - lastSeen);
+  if (age > VISITOR_IDLE_WINDOW_MILLIS) return "OFFLINE";
+  if (rawStatus === "IDLE" || age > VISITOR_ONLINE_WINDOW_MILLIS) return "IDLE";
+  return "ONLINE";
+}
+
+export function formatVisitorSurfaceLabel(surface = "", activeTab = "") {
+  const cleanSurface = String(surface || "APP").trim().toUpperCase();
+  const cleanTab = String(activeTab || "").trim();
+  const baseMap = {
+    STOREFRONT: "Public Storefront",
+    AUTH: "Sign-In",
+    CUSTOMER_WORKSPACE: "Customer Hub",
+    TECHNICIAN_WORKSPACE: "Technician Hub",
+    MANAGER_WORKSPACE: "Operations Mgr",
+    PARTNER_MANAGER_WORKSPACE: "Partner Mgr",
+    PARTNER_COLLECTOR_WORKSPACE: "Collector",
+    ADMIN_DASHBOARD: "Admin Hub",
+    JOB_DETAIL: "Job Detail"
+  };
+  const base = baseMap[cleanSurface] || cleanSurface.replace(/_/g, " ");
+  return cleanTab ? `${base} • ${cleanTab}` : base;
+}
+
+export function formatRelativeLastSeen(lastSeenAtMillis = 0, nowMillis = Date.now()) {
+  const ts = Number(lastSeenAtMillis || 0);
+  if (ts <= 0) return "Unknown";
+  const diffSec = Math.max(0, Math.floor((Number(nowMillis) - ts) / 1000));
+  if (diffSec < 15) return "Just now";
+  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  return `${Math.floor(diffSec / 3600)}h ago`;
+}
+
+export function summarizeVisitorSessions(sessions = [], nowMillis = Date.now()) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  let onlineCount = 0;
+  let idleCount = 0;
+  let offlineCount = 0;
+  let webCount = 0;
+  let androidCount = 0;
+  let windowsCount = 0;
+  let guestCount = 0;
+  let customerCount = 0;
+  let techCount = 0;
+  let managerCount = 0;
+  let adminCount = 0;
+  const surfaceCounts = new Map();
+
+  for (const s of list) {
+    if (!s) continue;
+    const state = getEffectiveVisitorState(s, nowMillis);
+    if (state === "OFFLINE") {
+      offlineCount += 1;
+      continue;
+    }
+    if (state === "IDLE") idleCount += 1;
+    else onlineCount += 1;
+
+    const plat = String(s.platform || "").trim().toUpperCase();
+    if (plat === "WEB") webCount += 1;
+    else if (plat === "ANDROID") androidCount += 1;
+    else if (plat === "WINDOWS") windowsCount += 1;
+
+    const role = String(s.visitorRole || "").trim().toUpperCase();
+    if (role === "GUEST") guestCount += 1;
+    else if (role === "CUSTOMER") customerCount += 1;
+    else if (role === "TECHNICIAN") techCount += 1;
+    else if (role === "MANAGER" || role === "PARTNER_COLLECTOR") managerCount += 1;
+    else if (role === "ADMIN" || role === "CO_ADMIN") adminCount += 1;
+
+    const surfLabel = formatVisitorSurfaceLabel(s.surface, s.activeTab);
+    surfaceCounts.set(surfLabel, (surfaceCounts.get(surfLabel) || 0) + 1);
+  }
+
+  const topSurfaces = [...surfaceCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([surface, count]) => ({ surface, count }));
+
+  return {
+    liveTotal: onlineCount + idleCount,
+    onlineCount,
+    idleCount,
+    offlineCount,
+    webCount,
+    androidCount,
+    windowsCount,
+    guestCount,
+    customerCount,
+    techCount,
+    managerCount,
+    adminCount,
+    topSurfaces
+  };
+}
+
+export function filterVisitorSessions(
+  sessions = [],
+  { filter = "ALL_LIVE", includeOffline = false, nowMillis = Date.now() } = {}
+) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  const normFilter = String(filter || "ALL_LIVE").trim().toUpperCase();
+  const rank = { ONLINE: 0, IDLE: 1, OFFLINE: 2 };
+  return list
+    .filter((s) => {
+      if (!s) return false;
+      const state = getEffectiveVisitorState(s, nowMillis);
+      if (!includeOffline && state === "OFFLINE") return false;
+      const plat = String(s.platform || "").trim().toUpperCase();
+      const role = String(s.visitorRole || "").trim().toUpperCase();
+      if (normFilter === "WEB" || normFilter === "ANDROID" || normFilter === "WINDOWS") {
+        return plat === normFilter;
+      }
+      if (normFilter === "GUESTS") return role === "GUEST";
+      if (normFilter === "SIGNED_IN") return role !== "GUEST";
+      return true;
+    })
+    .sort((a, b) => {
+      const sa = rank[getEffectiveVisitorState(a, nowMillis)] ?? 2;
+      const sb = rank[getEffectiveVisitorState(b, nowMillis)] ?? 2;
+      if (sa !== sb) return sa - sb;
+      return Number(b.lastSeenAtMillis || 0) - Number(a.lastSeenAtMillis || 0);
+    });
+}
+
 

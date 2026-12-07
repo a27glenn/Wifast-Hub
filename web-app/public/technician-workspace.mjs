@@ -7,8 +7,11 @@ import {
   PRODUCT_SHARE_BASE_URL,
   REPAIR_CATEGORIES,
   buildAffiliateInviteLink,
+  canTechnicianMarkCompleted,
   filterOpenJobsForTechnician,
-  formatCentavos
+  formatCentavos,
+  hasCustomerRecordedPayment,
+  TECHNICIAN_WORKFLOW_FAQS
 } from "./shared-logic.mjs";
 
 import {
@@ -351,6 +354,18 @@ function renderOpenJobsTab(panel, ctx) {
             })
             .join("")
     }
+    <div class="card mt-12" id="techOpenFaqCard">
+      <h3>❓ Technician Workflow Guide &amp; FAQ</h3>
+      <div class="mt-8">
+        ${TECHNICIAN_WORKFLOW_FAQS.map(
+          (item) => `
+          <details class="faq-details">
+            <summary>${escapeHtml(item.q)}</summary>
+            <p class="small muted mt-8">${escapeHtml(item.a)}</p>
+          </details>`
+        ).join("")}
+      </div>
+    </div>
   `;
 
   wireTechHeaderActions(panel, ctx);
@@ -363,7 +378,11 @@ function renderOpenJobsTab(panel, ctx) {
       if (!job) return;
       btn.disabled = true;
       try {
-        await acceptOpenJob(job, tech.displayName || ctx.state.userProfile?.displayName || "Technician");
+        await acceptOpenJob(
+          job,
+          tech.displayName || ctx.state.userProfile?.displayName || "Technician",
+          ctx.state.departments || []
+        );
         ctx.showToast(`Claim sent to Manager for ${job.jobCode}!`);
       } catch (err) {
         ctx.showToast(err.message, true);
@@ -392,6 +411,7 @@ function renderMyTechJobsTab(panel, ctx) {
             .map((job) => {
               const hasPin = Number.isFinite(Number(job.customerLatitude)) && Number.isFinite(Number(job.customerLongitude)) && (Number(job.customerLatitude) !== 0 || Number(job.customerLongitude) !== 0);
               const track = job.fieldTrackingStatus || "NONE";
+              const paymentRecorded = hasCustomerRecordedPayment(job);
               return `
               <div class="card">
                 <div class="card-header">
@@ -400,6 +420,7 @@ function renderMyTechJobsTab(panel, ctx) {
                       <strong class="mono">${escapeHtml(job.jobCode)}</strong>
                       <span class="pill ${statusPillClass(job.status)}">${escapeHtml(JOB_STATUS_LABELS[job.status] || job.status)}</span>
                       <span class="pill pill-info">📍 ${escapeHtml(FIELD_TRACKING_LABELS[track] || track)}</span>
+                      ${paymentRecorded ? `<span class="pill pill-emerald">💳 ${escapeHtml(job.paymentStatus)}</span>` : ""}
                     </div>
                     <div class="mt-8"><strong>${escapeHtml(job.category)}</strong> — ${escapeHtml(job.deviceModel)}</div>
                   </div>
@@ -413,6 +434,7 @@ function renderMyTechJobsTab(panel, ctx) {
                 <div class="small muted mt-8">
                   👤 ${escapeHtml(job.customerName || "Customer")} • 📍 ${escapeHtml(job.cityArea)}
                   ${Number(job.quotedTotalCentavos) > 0 ? ` • 🧾 Invoice: <strong>${escapeHtml(formatCentavos(job.quotedTotalCentavos))}</strong>` : ""}
+                  ${paymentRecorded ? ` • 💳 Paid: <strong>${escapeHtml(formatCentavos(job.paidAmountCentavos || 0))}</strong> (${escapeHtml(job.paymentStatus)})` : ""}
                 </div>
 
                 <div class="row-gap mt-12">
@@ -430,7 +452,7 @@ function renderMyTechJobsTab(panel, ctx) {
                       : ""
                   }
                   ${
-                    ["IN_PROGRESS", "APPROVED", "AWAITING_PARTS"].includes(job.status)
+                    canTechnicianMarkCompleted(job)
                       ? `<button class="btn btn-primary btn-sm" data-status-job="${escapeHtml(job.id)}" data-status-val="COMPLETED" type="button">✓ Mark Completed</button>`
                       : ""
                   }
@@ -439,6 +461,18 @@ function renderMyTechJobsTab(panel, ctx) {
             })
             .join("")
     }
+    <div class="card mt-12" id="techJobsFaqCard">
+      <h3>❓ Technician Repair &amp; Completion FAQ</h3>
+      <div class="mt-8">
+        ${TECHNICIAN_WORKFLOW_FAQS.map(
+          (item) => `
+          <details class="faq-details">
+            <summary>${escapeHtml(item.q)}</summary>
+            <p class="small muted mt-8">${escapeHtml(item.a)}</p>
+          </details>`
+        ).join("")}
+      </div>
+    </div>
   `;
 
   wireTechHeaderActions(panel, ctx);

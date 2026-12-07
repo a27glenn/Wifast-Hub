@@ -28,6 +28,7 @@ import com.example.ui.theme.WiFastEmerald
 import com.example.ui.theme.WiFastEmeraldContainer
 import com.example.util.CurrencyFormatter
 import com.example.util.ImageAttachmentUtils
+import com.example.util.RoleWorkflowFaqs
 import com.example.util.WorkflowEngine
 import com.example.viewmodel.MarketplaceViewModel
 
@@ -714,6 +715,13 @@ private fun AvailableJobsList(
                 }
             }
         }
+        item {
+            ExpandableWorkflowFaqCard(
+                title = "Technician Workflow FAQ",
+                items = RoleWorkflowFaqs.technicianFaqs,
+                testTagPrefix = "tech_avail_faq"
+            )
+        }
     }
 }
 
@@ -766,7 +774,8 @@ fun AssignedJobsList(
                 } else {
                     items(activeJobs, key = { it.id }) { job ->
                         val jobStatus = JobStatus.fromRaw(job.status)
-                        val allowedNext = WorkflowEngine.allowedNextStatusesForTechnician(jobStatus)
+                        val allowedNext = WorkflowEngine.allowedNextStatusesForTechnician(jobStatus, job.paymentStatus)
+                        val paymentRecorded = WorkflowEngine.hasCustomerRecordedPayment(job.paymentStatus)
                         val canStartRepair = JobStatus.IN_PROGRESS in allowedNext
                         val canComplete = JobStatus.COMPLETED in allowedNext
                         val canTrackField = onUpdateFieldTracking != null && jobStatus in listOf(
@@ -784,6 +793,15 @@ fun AssignedJobsList(
                             onClick = { onOpenJob(job.id) },
                             trailingAction = {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (paymentRecorded) {
+                                        Text(
+                                            text = "Customer payment ${job.paymentStatus} (${CurrencyFormatter.formatCentavos(job.paidAmountCentavos)}) recorded — ready to mark Completed",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = WiFastEmerald,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.testTag("tech_payment_ready_${job.id}")
+                                        )
+                                    }
                                     if (canTrackField && onUpdateFieldTracking != null) {
                                         Row(
                                             modifier = Modifier
@@ -866,6 +884,13 @@ fun AssignedJobsList(
                     }
                 }
             }
+        }
+        item {
+            ExpandableWorkflowFaqCard(
+                title = "Technician Workflow FAQ",
+                items = RoleWorkflowFaqs.technicianFaqs,
+                testTagPrefix = "tech_assigned_faq"
+            )
         }
     }
 }

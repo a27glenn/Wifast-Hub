@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Engineering
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SupervisedUserCircle
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -21,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -28,10 +30,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.model.ManagerRecord
 import com.example.model.ManagerStatus
+import com.example.model.PartnerCollector
 import com.example.model.UserRole
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ContactPhonePickerButton
 import com.example.ui.components.GenericStatusBadge
+import com.example.util.HeaderLanguageSwitcher
+import com.example.util.LanguagePreferences
+import com.example.util.LocalAppLanguage
+import com.example.util.LocalAppStrings
 
 @Composable
 fun PostSignInRolePickerScreen(
@@ -48,8 +55,14 @@ fun PostSignInRolePickerScreen(
     modifier: Modifier = Modifier,
     isPartnerManager: Boolean = false,
     myManagerRecord: ManagerRecord? = null,
-    onApplyManager: (displayName: String, phone: String, notes: String) -> Unit = { _, _, _ -> }
+    onApplyManager: (displayName: String, phone: String, notes: String) -> Unit = { _, _, _ -> },
+    isPartnerCollector: Boolean = false,
+    myCollectorRecord: PartnerCollector? = null,
+    onSelectCollectorWorkspace: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val appLanguage = LocalAppLanguage.current
+    val strings = LocalAppStrings.current
     var showApplyManagerForm by remember { mutableStateOf(false) }
     var applyName by remember(userName) { mutableStateOf(userName) }
     var applyPhone by remember(myManagerRecord) { mutableStateOf(myManagerRecord?.phone ?: "") }
@@ -81,6 +94,15 @@ fun PostSignInRolePickerScreen(
                 modifier = Modifier.widthIn(max = 520.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    HeaderLanguageSwitcher(
+                        currentLanguage = appLanguage,
+                        onSelectLanguage = { LanguagePreferences.setLanguage(context, it) }
+                    )
+                }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = CardDefaults.outlinedCardBorder(),
@@ -135,6 +157,14 @@ fun PostSignInRolePickerScreen(
                                 label = "Authorized PisoWiFi Partner Manager",
                                 tone = BadgeTone.INFO
                             )
+                            isPartnerCollector -> GenericStatusBadge(
+                                label = "Authorized PisoWiFi Collector Staff (Slot ${myCollectorRecord?.slotNumber ?: 1})",
+                                tone = BadgeTone.INFO
+                            )
+                            myCollectorRecord?.isPending == true -> GenericStatusBadge(
+                                label = "Partner Collector Hire Pending Admin Approval",
+                                tone = BadgeTone.WARNING
+                            )
                             isManager -> GenericStatusBadge(
                                 label = "Authorized Operations Manager",
                                 tone = BadgeTone.INFO
@@ -145,7 +175,7 @@ fun PostSignInRolePickerScreen(
                             )
                         }
                         Text(
-                            text = "Select which WiFast workspace you belong to:",
+                            text = strings.selectWorkspacePrompt,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(top = 4.dp)
@@ -171,7 +201,7 @@ fun PostSignInRolePickerScreen(
                 }
 
                 RoleSelectionCard(
-                    title = "Customer",
+                    title = strings.customerRole,
                     subtitle = "Submit repair requests, explore verified technicians & product shop, approve quotes & pay.",
                     icon = Icons.Filled.Person,
                     accentColor = MaterialTheme.colorScheme.primary,
@@ -183,7 +213,7 @@ fun PostSignInRolePickerScreen(
                 )
 
                 RoleSelectionCard(
-                    title = "Technician",
+                    title = strings.technicianRole,
                     subtitle = "Apply or log in as a technician, toggle Active/Offline status, view job pins, quote & complete repairs.",
                     icon = Icons.Filled.Engineering,
                     accentColor = MaterialTheme.colorScheme.secondary,
@@ -209,7 +239,7 @@ fun PostSignInRolePickerScreen(
                 }
 
                 RoleSelectionCard(
-                    title = if (isPartnerManager) "PisoWiFi Partner Manager" else "Manager",
+                    title = if (isPartnerManager) strings.partnerManagerRole else strings.managerRole,
                     subtitle = when {
                         isPartnerManager -> "Open PisoWiFi Partner Manager workspace: manage PisoWiFi Business Partners, sales logs, liability alerts & payouts."
                         isManager || isAdmin -> "Open Operations Manager workspace: review & assign job orders, approve technician claims, manage departments & marketplace."
@@ -317,6 +347,20 @@ fun PostSignInRolePickerScreen(
                     }
                 }
 
+                if (isPartnerCollector || isAdmin) {
+                    RoleSelectionCard(
+                        title = strings.collectorRole,
+                        subtitle = "Collect PisoWiFi coins on scheduled dates and report Gross Sales, Bills & Customer Share to your Partner Manager.",
+                        icon = Icons.Filled.Groups,
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        badge = if (isPartnerCollector) "Collector Slot ${myCollectorRecord?.slotNumber ?: 1}" else "Admin Preview",
+                        badgeTone = BadgeTone.INFO,
+                        enabled = !isBusy,
+                        tagName = "post_signin_role_collector",
+                        onClick = onSelectCollectorWorkspace
+                    )
+                }
+
                 val adminBadgeText = when {
                     isPrimaryAdmin -> "Primary Admin"
                     isCoAdmin -> "Co-Admin"
@@ -328,7 +372,7 @@ fun PostSignInRolePickerScreen(
                 val adminBadgeTone = if (isAdmin || isManager || isPartnerManager) BadgeTone.SUCCESS else BadgeTone.WARNING
 
                 RoleSelectionCard(
-                    title = "Admin",
+                    title = strings.adminRole,
                     subtitle = "For Primary Admin (a27glenn@gmail.com), Co-Admins, and Managers to manage users, departments, technicians, payouts & operations.",
                     icon = Icons.Filled.AdminPanelSettings,
                     accentColor = MaterialTheme.colorScheme.tertiary,
@@ -354,7 +398,7 @@ fun PostSignInRolePickerScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Use a different Google account")
+                    Text(strings.useDifferentGoogle)
                 }
 
                 Text(

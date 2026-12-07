@@ -6,13 +6,20 @@ import {
   ORDER_STATUS_LABELS,
   PRODUCT_SHARE_BASE_URL,
   REPAIR_CATEGORIES,
+  filterVisitorSessions,
   formatCentavos,
+  formatRelativeLastSeen,
+  formatVisitorSurfaceLabel,
+  getEffectiveVisitorState,
   normalizeBeepConfig,
   parsePesosToCentavos,
-  resolveManagerType
+  resolveManagerType,
+  summarizeVisitorSessions
 } from "./shared-logic.mjs";
 
 import {
+  adminApprovePartnerCollector,
+  adminClearOfflineVisitors,
   adminDeleteCoAdmin,
   adminDeleteManager,
   adminDeleteRepairCategory,
@@ -25,8 +32,11 @@ import {
   adminSaveManager,
   adminSavePlatformSettings,
   adminSaveRepairCategory,
+  adminSegregatePisoWifiPartner,
   adminVerifyPayment,
-  processAffiliatePayout
+  deletePartnerCollector,
+  processAffiliatePayout,
+  savePartnerDepartment
 } from "./firebase-service.mjs";
 
 import {
@@ -41,6 +51,7 @@ import {
 } from "./ui-helpers.mjs";
 
 import {
+  renderBranchesTab,
   renderDepartmentsTab,
   renderRepairDispatchTab,
   renderShopManagementTab,
@@ -55,9 +66,11 @@ export const ADMIN_TABS = [
   { id: "adm-finance", icon: "💳", title: "Finance, Payouts & Settings", subtitle: "Verify payments, process payouts, configure fees, and reset earnings." },
   { id: "adm-reports", icon: "📑", title: "Reports & CSV Exports", subtitle: "Period summaries and downloadable CSV financial reports." },
   { id: "adm-disputes", icon: "⚖️", title: "Disputes & Audit Logs", subtitle: "Resolve flagged jobs and inspect platform security audit trails." },
-  { id: "adm-managers", icon: "🧑‍💼", title: "Managers & Co-Admins", subtitle: "Approve manager applications, suspend accounts, and manage co-admins." },
+  { id: "adm-managers", icon: "🧑‍💼", title: "Managers, Collectors & Co-Admins", subtitle: "Approve manager & partner collector hires, suspend accounts, and manage co-admins." },
   { id: "adm-categories", icon: "🏷️", title: "Service Categories", subtitle: "Manage repair and technical service categories across Android, Windows & Web." },
-  { id: "adm-depts", icon: "🏢", title: "Departments", subtitle: "Configure departments, managers, and technician assignments." },
+  { id: "adm-depts", icon: "🏢", title: "Departments", subtitle: "Admin & Co-Admin only: create departments, area routing, managers, and technicians." },
+  { id: "adm-branches", icon: "📍", title: "Branches & Area Coverage", subtitle: "Admin & Co-Admin only: configure branches, covered cities/areas, and Partner Managers." },
+  { id: "adm-partners", icon: "📡", title: "PisoWiFi Partner Segregation", subtitle: "Create partner departments and segregate PisoWiFi partners to Partner Managers & Branches." },
   { id: "adm-shop", icon: "🛒", title: "Marketplace & Deliveries", subtitle: "Manage shop inventory, promo banners, and assign delivery technicians." },
   { id: "adm-history", icon: "🗂️", title: "Completed History & Reset", subtitle: "Review completed repairs & delivered orders or reset archive history." },
   { id: "adm-alerts", icon: "🔔", title: "Alerts & Web App", subtitle: "Real-time notifications, browser alert permission, and web app installation." }
@@ -69,8 +82,130 @@ const admUiState = {
   editingCatId: null,
   overrideJobId: null,
   managerTypeFilter: "ALL",
-  formManagerType: "OPERATIONS"
+  formManagerType: "OPERATIONS",
+  segFilterManager: "ALL",
+  segEditingDeptId: null,
+  segDeptMgrs: new Set(),
+  segSelectedPartnerId: null,
+  visitorFilter: "ALL_LIVE",
+  visitorIncludeOffline: false
 };
+
+export function renderRealtimeVisitorsMonitorHtml(
+  sessions = [],
+  { filter = "ALL_LIVE", includeOffline = false, nowMs = Date.now() } = {}
+) {
+  const summary = summarizeVisitorSessions(sessions, nowMs);
+  const filtered = filterVisitorSessions(sessions, {
+    filter,
+    includeOffline,
+    nowMillis: nowMs
+  });
+
+  const filterChips = [
+    ["ALL_LIVE", `All (${summary.liveTotal})`],
+    ["WEB", `Web (${summary.webCount})`],
+    ["ANDROID", `Android (${summary.androidCount})`],
+    ["WINDOWS", `Windows (${summary.windowsCount})`],
+    ["GUESTS", `Guests (${summary.guestCount})`]
+  ];
+
+  return `
+    <div class="card mt-12" data-realtime-visitors-card>
+      <div class="row-between">
+        <div>
+          <h3>🟢 Realtime Visitors Monitor</h3>
+          <div class="small muted mt-8">
+            <strong>${escapeHtml(summary.liveTotal)}</strong> live now
+            (${escapeHtml(summary.onlineCount)} active, ${escapeHtml(summary.idleCount)} idle)
+            • Web ${escapeHtml(summary.webCount)}
+            • Android ${escapeHtml(summary.androidCount)}
+            • Windows ${escapeHtml(summary.windowsCount)}
+          </div>
+        </div>
+        ${
+          summary.offlineCount > 0
+            ? `<button class="btn btn-outline btn-sm" id="admClearOfflineVisitorsBtn" data-adm-clear-visitors type="button">🧹 Clear Offline (${escapeHtml(summary.offlineCount)})</button>`
+            : ""
+        }
+      </div>
+
+      <div class="grid-3 mt-12">
+        <div class="card-inset">
+          <div class="small muted">Active Now</div>
+          <div style="font-size:1.35rem;font-weight:700;color:#6EE7B7;">${escapeHtml(summary.onlineCount)}</div>
+        </div>
+        <div class="card-inset">
+          <div class="small muted">Idle / Background</div>
+          <div style="font-size:1.35rem;font-weight:700;color:#FCD34D;">${escapeHtml(summary.idleCount)}</div>
+        </div>
+        <div class="card-inset">
+          <div class="small muted">Guests • Offline</div>
+          <div style="font-size:1.35rem;font-weight:700;color:#93C5FD;">${escapeHtml(summary.guestCount)} <span class="small muted">/ ${escapeHtml(summary.offlineCount)} off</span></div>
+        </div>
+      </div>
+
+      ${
+        summary.topSurfaces.length > 0
+          ? `<div class="chip-row mt-12">
+              ${summary.topSurfaces
+                .map((item) => `<span class="pill pill-info">${escapeHtml(item.surface)}: ${escapeHtml(item.count)}</span>`)
+                .join("")}
+            </div>`
+          : ""
+      }
+
+      <div class="chip-row mt-12">
+        ${filterChips
+          .map(
+            ([key, label]) =>
+              `<button type="button" class="chip ${filter === key ? "active" : ""}" data-vis-filter="${escapeHtml(key)}">${escapeHtml(label)}</button>`
+          )
+          .join("")}
+        <button type="button" class="chip ${includeOffline ? "active" : ""}" data-vis-offline>
+          ${includeOffline ? "✓ Showing Offline" : "Show Offline"}
+        </button>
+      </div>
+
+      <div class="mt-12" style="max-height:360px;overflow-y:auto;">
+        ${
+          filtered.length === 0
+            ? `<p class="muted small">No visitor sessions match this filter yet. Live storefront guests, Android users, and Windows clients appear here automatically.</p>`
+            : filtered
+                .slice(0, 40)
+                .map((session) => {
+                  const eff = getEffectiveVisitorState(session, nowMs);
+                  const statePill =
+                    eff === "ONLINE" ? "pill-success" : eff === "IDLE" ? "pill-warning" : "pill-neutral";
+                  const platUpper = String(session.platform || "WEB").toUpperCase();
+                  const platIcon = platUpper === "ANDROID" ? "📱" : platUpper === "WINDOWS" ? "💻" : "🌐";
+                  const surfaceText = formatVisitorSurfaceLabel(session.surface, session.activeTab);
+                  const lastSeenText = formatRelativeLastSeen(session.lastSeenAtMillis, nowMs);
+                  return `
+                  <div class="card-inset" data-visitor-row="${escapeHtml(session.id || session.sessionId || "")}">
+                    <div class="row-between">
+                      <div>
+                        <strong>${platIcon} ${escapeHtml(session.visitorName || "Guest Visitor")}</strong>
+                        <span class="pill pill-info" style="margin-left:6px;">${escapeHtml(session.visitorRole || "GUEST")}</span>
+                        <span class="pill pill-neutral" style="margin-left:4px;">${escapeHtml(platUpper)}</span>
+                      </div>
+                      <span class="pill ${statePill}">${escapeHtml(eff)}</span>
+                    </div>
+                    <div class="small muted mt-8">
+                      Viewing: <strong>${escapeHtml(surfaceText)}</strong>
+                      ${session.cityArea ? ` • ${escapeHtml(session.cityArea)}` : ""}
+                      ${session.language ? ` • ${escapeHtml(String(session.language).toUpperCase())}` : ""}
+                      • ${escapeHtml(lastSeenText)}
+                    </div>
+                    ${session.deviceSummary ? `<div class="small muted">${escapeHtml(session.deviceSummary)}</div>` : ""}
+                  </div>`;
+                })
+                .join("")
+        }
+      </div>
+    </div>
+  `;
+}
 
 function renderAdminOverviewTab(panel, ctx) {
   const jobs = ctx.state.allJobs;
@@ -81,6 +216,10 @@ function renderAdminOverviewTab(panel, ctx) {
   const payouts = ctx.state.allPayouts;
   const affPayouts = ctx.state.allAffiliatePayouts;
   const payments = ctx.state.allPayments;
+  const visitorSessions = ctx.state.visitorSessions || [];
+
+  const nowMs = Date.now();
+  const visitorSummary = summarizeVisitorSessions(visitorSessions, nowMs);
 
   const grossRepairRev = ledger.reduce((s, e) => s + Number(e.totalCustomerChargeCentavos || 0), 0);
   const commissionEarned = ledger.reduce((s, e) => s + Number(e.commissionCentavos || 0), 0);
@@ -96,6 +235,11 @@ function renderAdminOverviewTab(panel, ctx) {
   panel.innerHTML = `
     <div class="grid-3">
       <div class="stat-card">
+        <div class="stat-label">Live Visitors Now</div>
+        <div class="stat-value" style="color:#6EE7B7;">${escapeHtml(visitorSummary.liveTotal)} Live</div>
+        <div class="small muted mt-8">${escapeHtml(visitorSummary.onlineCount)} active • ${escapeHtml(visitorSummary.idleCount)} idle • ${escapeHtml(visitorSummary.guestCount)} guests</div>
+      </div>
+      <div class="stat-card">
         <div class="stat-label">Repair Ledger Revenue</div>
         <div class="stat-value" style="color:#6EE7B7;">${escapeHtml(formatCentavos(grossRepairRev))}</div>
         <div class="small muted mt-8">Commission: ${escapeHtml(formatCentavos(commissionEarned))}</div>
@@ -103,14 +247,15 @@ function renderAdminOverviewTab(panel, ctx) {
       <div class="stat-card">
         <div class="stat-label">Delivered Shop Revenue</div>
         <div class="stat-value">${escapeHtml(formatCentavos(marketRev))}</div>
-        <div class="small muted mt-8">${escapeHtml(orders.length)} total orders</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">Active Queue</div>
-        <div class="stat-value">${escapeHtml(jobs.filter((j) => !HISTORY_JOB_STATUSES.has(j.status)).length)} Active</div>
-        <div class="small muted mt-8">${escapeHtml(approvedTechs)} Approved Techs • ${escapeHtml(pendingTechs)} Pending</div>
+        <div class="small muted mt-8">${escapeHtml(orders.length)} total orders • ${escapeHtml(jobs.filter((j) => !HISTORY_JOB_STATUSES.has(j.status)).length)} Active Jobs • ${escapeHtml(approvedTechs)}/${escapeHtml(pendingTechs)} Techs</div>
       </div>
     </div>
+
+    ${renderRealtimeVisitorsMonitorHtml(visitorSessions, {
+      filter: admUiState.visitorFilter,
+      includeOffline: admUiState.visitorIncludeOffline,
+      nowMs
+    })}
 
     <div class="card mt-12">
       <div class="row-between">
@@ -131,6 +276,7 @@ function renderAdminOverviewTab(panel, ctx) {
           <div>• Pending Payment Verifications: <strong>${escapeHtml(pendingPayments)}</strong></div>
           <div class="mt-8">• Pending Payout Requests (Tech + Affiliate): <strong>${escapeHtml(pendingPayouts)}</strong></div>
           <div class="mt-8">• Pending Manager Applicants: <strong>${escapeHtml(ctx.state.allManagers.filter((m) => m.status === "PENDING").length)}</strong></div>
+          <div class="mt-8">• Pending Collector Hires: <strong>${escapeHtml((ctx.state.partnerCollectors || []).filter((c) => c.status === "PENDING").length)}</strong></div>
           <div class="mt-8">• Open Job Disputes: <strong>${escapeHtml(openDisputes)}</strong></div>
         </div>
         <div class="row-gap mt-16">
@@ -169,6 +315,27 @@ function renderAdminOverviewTab(panel, ctx) {
   panel.querySelectorAll("[data-adm-jump]").forEach((btn) =>
     btn.addEventListener("click", () => ctx.switchTab(btn.dataset.admJump))
   );
+  panel.querySelectorAll("[data-vis-filter]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      admUiState.visitorFilter = btn.dataset.visFilter || "ALL_LIVE";
+      renderAdminOverviewTab(panel, ctx);
+    })
+  );
+  panel.querySelector("[data-vis-offline]")?.addEventListener("click", () => {
+    admUiState.visitorIncludeOffline = !admUiState.visitorIncludeOffline;
+    renderAdminOverviewTab(panel, ctx);
+  });
+  panel.querySelector("[data-adm-clear-visitors]")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    try {
+      const cleared = await adminClearOfflineVisitors(ctx.state.visitorSessions || [], ctx.getActorRole());
+      ctx.showToast(cleared > 0 ? `Cleared ${cleared} offline visitor session(s).` : "No offline visitor sessions to clear.");
+    } catch (err) {
+      ctx.showToast(err?.message || "Could not clear offline visitor logs.", true);
+      btn.disabled = false;
+    }
+  });
 }
 
 function renderAdminFinanceTab(panel, ctx) {
@@ -706,6 +873,40 @@ function renderAdminManagersTab(panel, ctx) {
                   .join("")
           }
         </div>
+
+        <div class="card mt-12">
+          <div class="row-between">
+            <h3>🪙 Partner Collector Hiring Requests &amp; Roster (${(ctx.state.partnerCollectors || []).length})</h3>
+            <span class="pill ${(ctx.state.partnerCollectors || []).some((c) => c.status === "PENDING") ? "pill-warn" : "pill-emerald"}">${(ctx.state.partnerCollectors || []).filter((c) => c.status === "PENDING").length} Pending Approval</span>
+          </div>
+          <p class="small muted mt-4">Partner Managers can hire up to 2 collectors (submitted as PENDING). Approve them below to activate their Collector Workspace.</p>
+          ${
+            (ctx.state.partnerCollectors || []).length === 0
+              ? `<p class="muted small mt-8">No partner collectors hired yet.</p>`
+              : [...(ctx.state.partnerCollectors || [])]
+                  .sort((a, b) => (a.status === "PENDING" ? -1 : 1) - (b.status === "PENDING" ? -1 : 1))
+                  .map(
+                    (col) => `
+                <div class="card-inset mt-8">
+                  <div class="row-between">
+                    <div>
+                      <span class="pill pill-info">Slot ${escapeHtml(col.slotNumber || 1)}</span>
+                      <strong>${escapeHtml(col.displayName || col.collectorEmail)}</strong>
+                      <div class="small muted mt-4">${escapeHtml(col.collectorEmail)}${col.phone ? ` • 📞 ${escapeHtml(col.phone)}` : ""} • Mgr: ${escapeHtml(col.managerEmail || "—")}</div>
+                    </div>
+                    <span class="pill ${statusPillClass(col.status)}">${escapeHtml(col.status || "PENDING")}</span>
+                  </div>
+                  <div class="row-gap mt-8">
+                    ${col.status !== "ACTIVE" ? `<button class="btn btn-emerald btn-sm" data-adm-col-st="ACTIVE" data-adm-col-id="${escapeHtml(col.id)}" type="button">Approve</button>` : ""}
+                    ${col.status === "PENDING" ? `<button class="btn btn-outline btn-sm" data-adm-col-st="REJECTED" data-adm-col-id="${escapeHtml(col.id)}" type="button">Reject</button>` : ""}
+                    ${col.status === "ACTIVE" ? `<button class="btn btn-outline btn-sm" data-adm-col-st="SUSPENDED" data-adm-col-id="${escapeHtml(col.id)}" type="button">Suspend</button>` : ""}
+                    <button class="btn btn-danger btn-sm" data-adm-col-del="${escapeHtml(col.id)}" type="button">Delete</button>
+                  </div>
+                </div>`
+                  )
+                  .join("")
+          }
+        </div>
       </div>
 
       ${
@@ -854,6 +1055,34 @@ function renderAdminManagersTab(panel, ctx) {
       try {
         await adminDeleteManager(m, ctx.getActorName());
         ctx.showToast(`Removed manager ${m.email}.`);
+      } catch (err) {
+        ctx.showToast(err.message, true);
+      }
+    })
+  );
+
+  panel.querySelectorAll("[data-adm-col-st]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const col = (ctx.state.partnerCollectors || []).find((x) => x.id === btn.dataset.admColId);
+      if (!col) return;
+      btn.disabled = true;
+      try {
+        await adminApprovePartnerCollector(col, btn.dataset.admColSt, ctx.getActorName(), ctx.getActorRole());
+        ctx.showToast(`Collector ${col.displayName || col.collectorEmail} set to ${btn.dataset.admColSt}!`);
+      } catch (err) {
+        ctx.showToast(err.message, true);
+        btn.disabled = false;
+      }
+    })
+  );
+
+  panel.querySelectorAll("[data-adm-col-del]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const col = (ctx.state.partnerCollectors || []).find((x) => x.id === btn.dataset.admColDel);
+      if (!col || !window.confirm(`Remove collector ${col.displayName || col.collectorEmail}?`)) return;
+      try {
+        await deletePartnerCollector(col, ctx.getActorName(), ctx.getActorRole());
+        ctx.showToast(`Removed collector ${col.collectorEmail}.`);
       } catch (err) {
         ctx.showToast(err.message, true);
       }
@@ -1118,6 +1347,267 @@ function renderAdminRepairsTab(panel, ctx) {
   panel.appendChild(overrideBlock);
 }
 
+function renderAdminPartnerSegregationTab(panel, ctx) {
+  const partners = ctx.state.pisoWifiPartners || [];
+  const partnerDepts = ctx.state.partnerDepartments || [];
+  const branches = ctx.state.branches || [];
+  const partnerManagers = (ctx.state.allManagers || []).filter(
+    (m) => m.status === "ACTIVE" && resolveManagerType(m) === "PISOWIFI_PARTNER"
+  );
+  const editingDept = admUiState.segEditingDeptId
+    ? partnerDepts.find((d) => d.id === admUiState.segEditingDeptId)
+    : null;
+
+  const filteredPartners = partners.filter((p) => {
+    const mgr = String(p.assignedManagerEmail || "").trim().toLowerCase();
+    if (admUiState.segFilterManager === "UNASSIGNED") return !mgr;
+    if (admUiState.segFilterManager !== "ALL") return mgr === admUiState.segFilterManager;
+    return true;
+  });
+  const segTarget =
+    partners.find((p) => p.id === admUiState.segSelectedPartnerId) ||
+    filteredPartners[0] ||
+    partners[0] ||
+    null;
+
+  panel.innerHTML = `
+    <div class="grid-2">
+      <form id="admPartnerDeptForm" class="card">
+        <div class="row-between">
+          <h3>🏢 ${editingDept ? `Edit Partner Dept (${escapeHtml(editingDept.name)})` : "Create Partner Dept & Area Coverage"}</h3>
+          ${editingDept ? `<button id="admPtDeptCancel" type="button" class="btn btn-outline btn-sm">New</button>` : ""}
+        </div>
+        <p class="small muted mt-4">Only Admin / Co-Admin can create Partner Departments and link area coverage / branches. PisoWiFi Partners in these areas belong to the assigned Partner Manager.</p>
+        <div class="form-grid mt-8">
+          <label>Department Name * <input id="admPtDeptName" type="text" value="${escapeHtml(editingDept?.name || "")}" placeholder="Lapu-Lapu PisoWiFi Hub" required /></label>
+          <label>Linked Branch
+            <select id="admPtDeptBranch">
+              <option value="">— No Branch Link —</option>
+              ${branches.map((b) => `<option value="${escapeHtml(b.id)}" ${editingDept?.branchId === b.id ? "selected" : ""}>${escapeHtml(b.name)} (${escapeHtml(b.cityArea)})</option>`).join("")}
+            </select>
+          </label>
+          <label>Coverage Areas (comma-separated) <input id="admPtDeptAreas" type="text" value="${escapeHtml((editingDept?.coverageAreas || []).join(", "))}" placeholder="Lapu-Lapu City, Mactan, Cordova" /></label>
+          <label>Description <input id="admPtDeptDesc" type="text" value="${escapeHtml(editingDept?.description || "")}" placeholder="Assigned area partners & coin collection" /></label>
+        </div>
+        <div class="mt-8">
+          <div class="small" style="font-weight:600;margin-bottom:6px;">Assigned Partner Managers (${admUiState.segDeptMgrs.size})</div>
+          <div class="chip-row">
+            ${
+              partnerManagers.length === 0
+                ? `<span class="small muted">No active PisoWiFi Partner Managers yet.</span>`
+                : partnerManagers
+                    .map((m) => {
+                      const em = String(m.email || "").toLowerCase();
+                      return `<button type="button" class="chip ${admUiState.segDeptMgrs.has(em) ? "active" : ""}" data-adm-pdept-mgr="${escapeHtml(em)}">${escapeHtml(m.displayName || em)}</button>`;
+                    })
+                    .join("")
+            }
+          </div>
+        </div>
+        <button id="admPtDeptSaveBtn" class="btn btn-primary btn-sm mt-12" type="submit">${editingDept ? "Update Partner Department" : "Save Partner Department"}</button>
+
+        <div class="mt-12">
+          ${
+            partnerDepts.length === 0
+              ? `<p class="small muted">No partner departments yet.</p>`
+              : partnerDepts
+                  .map(
+                    (d) => `
+                <div class="card-inset mt-8">
+                  <div class="row-between">
+                    <strong>${escapeHtml(d.name)}</strong>
+                    <button type="button" class="btn btn-outline btn-sm" data-adm-pdept-edit="${escapeHtml(d.id)}">Edit</button>
+                  </div>
+                  <div class="small muted mt-4">Areas: ${escapeHtml((d.coverageAreas || []).join(", ") || "All")} ${d.branchName ? `• 📍 ${escapeHtml(d.branchName)}` : ""}</div>
+                  <div class="small muted">Managers: ${escapeHtml((d.managerEmails || []).join(", ") || "None")}</div>
+                </div>`
+                  )
+                  .join("")
+          }
+        </div>
+      </form>
+
+      <div class="card">
+        <div class="row-between">
+          <h3>📡 Segregate PisoWiFi Partners (${partners.length})</h3>
+          <select id="admSegFilterSelect" style="max-width:220px;">
+            <option value="ALL" ${admUiState.segFilterManager === "ALL" ? "selected" : ""}>All Partners (${partners.length})</option>
+            <option value="UNASSIGNED" ${admUiState.segFilterManager === "UNASSIGNED" ? "selected" : ""}>Unassigned (${partners.filter((p) => !p.assignedManagerEmail).length})</option>
+            ${partnerManagers
+              .map((m) => {
+                const em = String(m.email || "").toLowerCase();
+                return `<option value="${escapeHtml(em)}" ${admUiState.segFilterManager === em ? "selected" : ""}>${escapeHtml(m.displayName || em)}</option>`;
+              })
+              .join("")}
+          </select>
+        </div>
+
+        ${
+          segTarget
+            ? `
+          <form id="admSegPartnerForm" class="card-inset mt-12">
+            <div class="row-between">
+              <strong>Segregate Partner: <span class="mono">${escapeHtml(segTarget.partnerCode)}</span> (${escapeHtml(segTarget.customerName || segTarget.ownerName || "Partner")})</strong>
+              <span class="pill pill-info">${escapeHtml(segTarget.status || "ACTIVE")}</span>
+            </div>
+            <div class="form-grid mt-8">
+              <label>Partner Manager
+                <select id="admSegMgrEmail">
+                  <option value="">— Unassigned —</option>
+                  ${partnerManagers
+                    .map((m) => {
+                      const em = String(m.email || "").toLowerCase();
+                      const sel = String(segTarget.assignedManagerEmail || "").toLowerCase() === em ? "selected" : "";
+                      return `<option value="${escapeHtml(em)}" ${sel}>${escapeHtml(m.displayName || em)} (${escapeHtml(em)})</option>`;
+                    })
+                    .join("")}
+                </select>
+              </label>
+              <label>Branch / Area Coverage
+                <select id="admSegBranchId">
+                  <option value="">— None —</option>
+                  ${branches
+                    .map((b) => `<option value="${escapeHtml(b.id)}" ${segTarget.branchId === b.id ? "selected" : ""}>${escapeHtml(b.name)} (${escapeHtml(b.cityArea)})</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <label>Partner Department
+                <select id="admSegDeptId">
+                  <option value="">— None —</option>
+                  ${partnerDepts
+                    .map((d) => `<option value="${escapeHtml(d.id)}" ${segTarget.departmentId === d.id ? "selected" : ""}>${escapeHtml(d.name)}</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <label>City / Area <input id="admSegCityArea" type="text" value="${escapeHtml(segTarget.cityArea || "")}" /></label>
+            </div>
+            <button id="admSegSaveBtn" class="btn btn-emerald btn-sm mt-8" type="submit">Save Segregation Assignment</button>
+          </form>`
+            : ""
+        }
+
+        <div class="mt-12" style="max-height:420px;overflow-y:auto;">
+          ${
+            filteredPartners.length === 0
+              ? `<p class="small muted">No PisoWiFi partners match this filter.</p>`
+              : filteredPartners
+                  .map(
+                    (p) => `
+                <div class="card-inset mt-8">
+                  <div class="row-between">
+                    <div>
+                      <strong class="mono">${escapeHtml(p.partnerCode)}</strong> — <strong>${escapeHtml(p.customerName || p.ownerName || "Partner")}</strong>
+                      <div class="small muted mt-4">Area: ${escapeHtml(p.cityArea || "Unspecified")}${p.branchName ? ` • 📍 ${escapeHtml(p.branchName)}` : ""}</div>
+                      <div class="small ${p.assignedManagerEmail ? "" : "muted"}">Partner Manager: <strong>${escapeHtml(p.assignedManagerName || p.assignedManagerEmail || "Unassigned")}</strong></div>
+                    </div>
+                    <button type="button" class="btn btn-outline btn-sm" data-adm-seg-pick="${escapeHtml(p.id)}">Segregate</button>
+                  </div>
+                </div>`
+                  )
+                  .join("")
+          }
+        </div>
+      </div>
+    </div>
+  `;
+
+  panel.querySelectorAll("[data-adm-pdept-mgr]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const em = String(btn.dataset.admPdeptMgr || "").toLowerCase();
+      if (!em) return;
+      if (admUiState.segDeptMgrs.has(em)) admUiState.segDeptMgrs.delete(em);
+      else admUiState.segDeptMgrs.add(em);
+      btn.classList.toggle("active", admUiState.segDeptMgrs.has(em));
+    })
+  );
+  panel.querySelector("#admPtDeptCancel")?.addEventListener("click", () => {
+    admUiState.segEditingDeptId = null;
+    admUiState.segDeptMgrs = new Set();
+    renderAdminPartnerSegregationTab(panel, ctx);
+  });
+  panel.querySelectorAll("[data-adm-pdept-edit]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const d = partnerDepts.find((x) => x.id === btn.dataset.admPdeptEdit);
+      if (!d) return;
+      admUiState.segEditingDeptId = d.id;
+      admUiState.segDeptMgrs = new Set((d.managerEmails || []).map((e) => String(e).toLowerCase()));
+      renderAdminPartnerSegregationTab(panel, ctx);
+    })
+  );
+  panel.querySelector("#admPartnerDeptForm")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = panel.querySelector("#admPtDeptSaveBtn");
+    btn.disabled = true;
+    try {
+      const brId = panel.querySelector("#admPtDeptBranch")?.value || "";
+      const br = branches.find((b) => b.id === brId);
+      const areas = String(panel.querySelector("#admPtDeptAreas")?.value || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await savePartnerDepartment(
+        admUiState.segEditingDeptId,
+        {
+          name: panel.querySelector("#admPtDeptName").value,
+          description: panel.querySelector("#admPtDeptDesc").value,
+          managerEmails: Array.from(admUiState.segDeptMgrs),
+          coverageAreas: areas,
+          branchId: brId,
+          branchName: br?.name || ""
+        },
+        ctx.getActorName(),
+        ctx.getActorRole()
+      );
+      admUiState.segEditingDeptId = null;
+      admUiState.segDeptMgrs = new Set();
+      ctx.showToast("Partner department & area coverage saved!");
+    } catch (err) {
+      ctx.showToast(err.message, true);
+      btn.disabled = false;
+    }
+  });
+  panel.querySelector("#admSegFilterSelect")?.addEventListener("change", (ev) => {
+    admUiState.segFilterManager = ev.target.value;
+    renderAdminPartnerSegregationTab(panel, ctx);
+  });
+  panel.querySelectorAll("[data-adm-seg-pick]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      admUiState.segSelectedPartnerId = btn.dataset.admSegPick;
+      renderAdminPartnerSegregationTab(panel, ctx);
+    })
+  );
+  panel.querySelector("#admSegPartnerForm")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!segTarget) return;
+    const btn = panel.querySelector("#admSegSaveBtn");
+    btn.disabled = true;
+    try {
+      const mgrEmail = panel.querySelector("#admSegMgrEmail").value;
+      const mgrObj = partnerManagers.find((m) => String(m.email || "").toLowerCase() === mgrEmail.toLowerCase());
+      const brId = panel.querySelector("#admSegBranchId").value;
+      const brObj = branches.find((b) => b.id === brId);
+      await adminSegregatePisoWifiPartner(
+        segTarget,
+        {
+          assignedManagerEmail: mgrEmail,
+          assignedManagerName: mgrObj?.displayName || (mgrEmail ? mgrEmail.split("@")[0] : ""),
+          assignedManagerUid: mgrObj?.uid || "",
+          branchId: brId,
+          branchName: brObj?.name || "",
+          departmentId: panel.querySelector("#admSegDeptId").value,
+          cityArea: panel.querySelector("#admSegCityArea").value
+        },
+        ctx.getActorName(),
+        ctx.getActorRole()
+      );
+      ctx.showToast(`Segregated partner ${segTarget.partnerCode}!`);
+    } catch (err) {
+      ctx.showToast(err.message, true);
+      btn.disabled = false;
+    }
+  });
+}
+
 export function renderAdminTab(panel, tabId, ctx) {
   switch (tabId) {
     case "adm-overview":
@@ -1146,6 +1636,12 @@ export function renderAdminTab(panel, tabId, ctx) {
       break;
     case "adm-depts":
       renderDepartmentsTab(panel, ctx);
+      break;
+    case "adm-branches":
+      renderBranchesTab(panel, ctx);
+      break;
+    case "adm-partners":
+      renderAdminPartnerSegregationTab(panel, ctx);
       break;
     case "adm-shop":
       renderShopManagementTab(panel, ctx);

@@ -41,6 +41,7 @@ import com.example.ui.theme.WiFastEmerald
 import com.example.ui.theme.WiFastEmeraldContainer
 import com.example.util.CurrencyFormatter
 import com.example.util.ImageAttachmentUtils
+import com.example.util.LocalAppStrings
 import com.example.util.LocationHelper
 import com.example.util.ServiceEstimate
 import com.example.viewmodel.MarketplaceViewModel
@@ -80,7 +81,8 @@ fun CustomerWorkspace(
     productReviews: List<ProductReview> = emptyList(),
     myPartner: PisoWifiPartner? = null,
     partnerSalesLogs: List<PartnerSalesLog> = emptyList(),
-    partnerPayouts: List<PartnerPayout> = emptyList()
+    partnerPayouts: List<PartnerPayout> = emptyList(),
+    partnerCollections: List<PartnerCollectionRecord> = emptyList()
 ) {
     val effectiveDefaultRef = remember(pendingReferralCode, userProfile) {
         pendingReferralCode.ifBlank { userProfile?.referredByCode.orEmpty() }
@@ -97,6 +99,7 @@ fun CustomerWorkspace(
     var showCostEstimator by remember { mutableStateOf(false) }
 
     val allCustomerJobs = (jobsState as? UiState.Success)?.data.orEmpty()
+    val strings = LocalAppStrings.current
 
     if (showCostEstimator) {
         ServiceCostEstimatorModal(
@@ -122,63 +125,63 @@ fun CustomerWorkspace(
             Tab(
                 selected = selectedSection == 0,
                 onClick = { selectedSection = 0 },
-                text = { Text("My Repairs") },
+                text = { Text(strings.tabRepairs) },
                 icon = { Icon(Icons.Filled.Build, contentDescription = null) },
                 modifier = Modifier.testTag("cust_tab_repairs")
             )
             Tab(
                 selected = selectedSection == 1,
                 onClick = { selectedSection = 1 },
-                text = { Text("Verified Techs") },
+                text = { Text(strings.tabTechs) },
                 icon = { Icon(Icons.Filled.VerifiedUser, contentDescription = null) },
                 modifier = Modifier.testTag("cust_tab_technicians")
             )
             Tab(
                 selected = selectedSection == 2,
                 onClick = { selectedSection = 2 },
-                text = { Text("Shop") },
+                text = { Text(strings.tabShop) },
                 icon = { Icon(Icons.Filled.Storefront, contentDescription = null) },
                 modifier = Modifier.testTag("cust_tab_shop")
             )
             Tab(
                 selected = selectedSection == 3,
                 onClick = { selectedSection = 3 },
-                text = { Text("New Request") },
+                text = { Text(strings.tabNewRequest) },
                 icon = { Icon(Icons.Filled.AddCircle, contentDescription = null) },
                 modifier = Modifier.testTag("cust_tab_request")
             )
             Tab(
                 selected = selectedSection == 4,
                 onClick = { selectedSection = 4 },
-                text = { Text("Receipts") },
+                text = { Text(strings.tabReceipts) },
                 icon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null) },
                 modifier = Modifier.testTag("cust_tab_receipts")
             )
             Tab(
                 selected = selectedSection == 5,
                 onClick = { selectedSection = 5 },
-                text = { Text("Affiliate") },
+                text = { Text(strings.tabAffiliate) },
                 icon = { Icon(Icons.Filled.CardGiftcard, contentDescription = null) },
                 modifier = Modifier.testTag("cust_tab_affiliate")
             )
             Tab(
                 selected = selectedSection == 6,
                 onClick = { selectedSection = 6 },
-                text = { Text("PisoWiFi Partner") },
+                text = { Text(strings.tabPartner) },
                 icon = { Icon(Icons.Filled.Router, contentDescription = null) },
                 modifier = Modifier.testTag("cust_tab_partner")
             )
             Tab(
                 selected = selectedSection == 7,
                 onClick = { selectedSection = 7 },
-                text = { Text("FAQ") },
+                text = { Text(strings.tabFaq) },
                 icon = { Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null) },
                 modifier = Modifier.testTag("cust_tab_faq")
             )
             Tab(
                 selected = selectedSection == 8,
                 onClick = { selectedSection = 8 },
-                text = { Text("Profile") },
+                text = { Text(strings.tabProfile) },
                 icon = { Icon(Icons.Filled.Person, contentDescription = null) },
                 modifier = Modifier.testTag("cust_tab_profile")
             )
@@ -451,6 +454,10 @@ fun CustomerWorkspace(
                 },
                 onRegisterMachineQr = { partner, serial, payload ->
                     viewModel.registerPartnerMachineQr(partner, serial, payload)
+                },
+                collections = partnerCollections,
+                onResetHistory = { partnerId ->
+                    viewModel.resetCustomerPartnerHistory(partnerId)
                 }
             )
             7 -> FaqScreen(
@@ -497,6 +504,7 @@ fun CustomerRepairsList(
     onBookInstallation: () -> Unit = onNewRequest
 ) {
     val context = LocalContext.current
+    val strings = LocalAppStrings.current
     var reviewTargetJob by remember { mutableStateOf<RepairJob?>(null) }
     var expandedChatJobId by remember { mutableStateOf<String?>(null) }
     var inlineChatDraft by remember { mutableStateOf("") }
@@ -532,7 +540,7 @@ fun CustomerRepairsList(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Need a Technical Repair?",
+                            text = strings.needTechnicalRepair,
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onPrimary
                         )
@@ -557,7 +565,7 @@ fun CustomerRepairsList(
                             ) {
                                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Book Repair")
+                                Text(strings.bookRepair)
                             }
                             FilledTonalButton(
                                 onClick = {
@@ -651,7 +659,7 @@ fun CustomerRepairsList(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Standard Service Rates",
+                                strings.standardServiceRates,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -679,7 +687,7 @@ fun CustomerRepairsList(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    "Repair Service Amount",
+                                    strings.repairServiceAmount,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -696,7 +704,7 @@ fun CustomerRepairsList(
                                         .heightIn(min = 48.dp)
                                         .testTag("rate_card_book_repair_button")
                                 ) {
-                                    Text("Book Repair")
+                                    Text(strings.bookRepair)
                                 }
                             }
                         }
@@ -712,7 +720,7 @@ fun CustomerRepairsList(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    "Installation Service",
+                                    strings.installationService,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -730,7 +738,7 @@ fun CustomerRepairsList(
                                         .heightIn(min = 48.dp)
                                         .testTag("rate_card_book_installation_button")
                                 ) {
-                                    Text("Book Installation")
+                                    Text(strings.bookInstallation)
                                 }
                             }
                         }

@@ -6,8 +6,15 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import com.example.model.AppNotification
+import com.example.model.Branch
 import com.example.model.CommissionEntry
+import com.example.model.Department
+import com.example.model.JobScheduleStatus
 import com.example.model.JobStatus
+import com.example.model.ManagerRecord
+import com.example.model.PaymentStatus
+import com.example.model.ProductOrder
 import com.example.model.RepairJob
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -156,13 +163,54 @@ object DeliveryFeeCalculator {
 }
 
 object WorkflowEngine {
-    fun allowedNextStatusesForTechnician(current: JobStatus): List<JobStatus> = when (current) {
-        JobStatus.ACCEPTED -> listOf(JobStatus.INSPECTION)
-        JobStatus.INSPECTION -> listOf(JobStatus.QUOTATION_SUBMITTED, JobStatus.AWAITING_APPROVAL)
-        JobStatus.APPROVED -> listOf(JobStatus.IN_PROGRESS, JobStatus.AWAITING_PARTS, JobStatus.COMPLETED)
-        JobStatus.AWAITING_PARTS -> listOf(JobStatus.IN_PROGRESS, JobStatus.COMPLETED)
-        JobStatus.IN_PROGRESS -> listOf(JobStatus.AWAITING_PARTS, JobStatus.COMPLETED)
-        else -> emptyList()
+    fun hasCustomerRecordedPayment(paymentStatus: String): Boolean =
+        paymentStatus.trim().uppercase() in listOf(
+            PaymentStatus.PARTIAL.name,
+            PaymentStatus.PAID.name,
+            PaymentStatus.VERIFIED.name
+        )
+
+    fun canAdminApproveJob(job: RepairJob): Boolean {
+        val status = JobStatus.fromRaw(job.status)
+        if (status in listOf(JobStatus.COMPLETED, JobStatus.CUSTOMER_CONFIRMED, JobStatus.CLOSED, JobStatus.CANCELLED)) {
+            return false
+        }
+        return status != JobStatus.APPROVED || job.managerApprovalStatus.equals("PENDING", ignoreCase = true)
+    }
+
+    fun allowedNextStatusesForTechnician(
+        current: JobStatus,
+        paymentStatus: String = PaymentStatus.UNPAID.name
+    ): List<JobStatus> {
+        val base = when (current) {
+            JobStatus.ACCEPTED -> listOf(JobStatus.INSPECTION)
+            JobStatus.INSPECTION -> listOf(
+                JobStatus.QUOTATION_SUBMITTED,
+                JobStatus.AWAITING_APPROVAL,
+                JobStatus.COMPLETED
+            )
+            JobStatus.QUOTATION_SUBMITTED -> listOf(JobStatus.COMPLETED)
+            JobStatus.AWAITING_APPROVAL -> listOf(JobStatus.COMPLETED)
+            JobStatus.APPROVED -> listOf(JobStatus.IN_PROGRESS, JobStatus.AWAITING_PARTS, JobStatus.COMPLETED)
+            JobStatus.AWAITING_PARTS -> listOf(JobStatus.IN_PROGRESS, JobStatus.COMPLETED)
+            JobStatus.IN_PROGRESS -> listOf(JobStatus.AWAITING_PARTS, JobStatus.COMPLETED)
+            else -> emptyList()
+        }
+        val canCompleteOnPayment = hasCustomerRecordedPayment(paymentStatus) && current in listOf(
+            JobStatus.ACCEPTED,
+            JobStatus.INSPECTION,
+            JobStatus.QUOTATION_SUBMITTED,
+            JobStatus.AWAITING_APPROVAL,
+            JobStatus.APPROVED,
+            JobStatus.AWAITING_PARTS,
+            JobStatus.IN_PROGRESS,
+            JobStatus.DISPUTED
+        )
+        return if (canCompleteOnPayment && JobStatus.COMPLETED !in base) {
+            base + JobStatus.COMPLETED
+        } else {
+            base
+        }
     }
 
     fun allowedNextStatusesForCustomer(current: JobStatus): List<JobStatus> = when (current) {
@@ -173,6 +221,16 @@ object WorkflowEngine {
         JobStatus.IN_PROGRESS, JobStatus.CUSTOMER_CONFIRMED -> listOf(JobStatus.DISPUTED)
         else -> emptyList()
     }
+
+    fun shouldReturnJobToOpenOnScheduleChange(
+        isTechnicianActor: Boolean,
+        scheduleStatus: JobScheduleStatus,
+        rescheduledByCustomer: Boolean = false
+    ): Boolean = isTechnicianActor && (
+        scheduleStatus == JobScheduleStatus.RESCHEDULED ||
+            scheduleStatus == JobScheduleStatus.DELAYED ||
+            rescheduledByCustomer
+    )
 
     fun allowedNextStatusesForAdmin(current: JobStatus): List<JobStatus> =
         JobStatus.entries.filter { it != current }
@@ -467,4 +525,348 @@ object RevenueAnalyticsHelper {
         )
     }
 }
+
+data class DepartmentResolution(
+    val departmentId: String = "",
+    val department: Department? = null,
+    val branchId: String = "",
+    val matchedBy: String = ""
+)
+
+object CityDepartmentRouter {
+    private val GEO_STOPWORDS = setOf(
+        "city", "municipality", "province", "brgy", "barangay",
+        "st", "street", "road", "rd", "ave", "avenue", "ph",
+        "philippines", "branch", "department", "dept", "ops", "operations", "hub"
+    )
+
+    fun normalizeGeoToken(raw: String): String =
+        raw.lowercase()
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+
+    private fun significantTokens(raw: String): Set<String> =
+        normalizeGeoToken(raw)
+            .split(" ")
+            .map { it.trim() }
+            .filter { it.length >= 3 && it !in GEO_STOPWORDS }
+            .toSet()
+
+    private fun scoreAreaMatch(candidateArea: String, customerGeoTexts: List<String>): Int {
+        val normCandidate = normalizeGeoToken(candidateArea)
+        if (normCandidate.length < 3) return 0
+        val candidateSig = significantTokens(candidateArea)
+        var best = 0
+        for (geo in customerGeoTexts) {
+            val normGeo = normalizeGeoToken(geo)
+            if (normGeo.isBlank()) continue
+            if (normGeo == normCandidate) {
+                best = max(best, 140)
+            } else if (normGeo.contains(normCandidate) || normCandidate.contains(normGeo)) {
+                best = max(best, 95)
+            } else if (candidateSig.isNotEmpty()) {
+                val geoSig = significantTokens(geo)
+                val overlap = candidateSig.count { it in geoSig }
+                if (overlap > 0) {
+                    best = max(best, 45 * overlap)
+                }
+            }
+        }
+        return best
+    }
+
+    fun resolveDepartmentAndBranchForRepair(
+        cityArea: String,
+        fullAddress: String = "",
+        category: String = "",
+        departments: List<Department> = emptyList(),
+        branches: List<Branch> = emptyList(),
+        explicitDepartmentId: String = ""
+    ): DepartmentResolution {
+        val activeDepts = departments.filter { it.active }
+        val activeBranches = branches.filter { it.active }
+        val rawGeoTexts = mutableListOf(cityArea, fullAddress).filter { it.isNotBlank() }
+
+        val matchedBranch = activeBranches
+            .map { branch ->
+                val branchAreas = listOf(branch.name, branch.cityArea) + branch.coverageAreas
+                val score = branchAreas.maxOfOrNull { area -> scoreAreaMatch(area, rawGeoTexts) } ?: 0
+                branch to score
+            }
+            .filter { it.second > 0 }
+            .maxByOrNull { it.second }
+            ?.first
+
+        val geoTexts = buildList {
+            addAll(rawGeoTexts)
+            if (matchedBranch != null) {
+                if (matchedBranch.name.isNotBlank()) add(matchedBranch.name)
+                if (matchedBranch.cityArea.isNotBlank()) add(matchedBranch.cityArea)
+            }
+        }
+
+        val cleanExplicit = explicitDepartmentId.trim()
+        if (cleanExplicit.isNotBlank()) {
+            val explicitDept = activeDepts.firstOrNull { it.id == cleanExplicit }
+                ?: departments.firstOrNull { it.id == cleanExplicit }
+            return DepartmentResolution(
+                departmentId = explicitDept?.id ?: cleanExplicit,
+                department = explicitDept,
+                branchId = matchedBranch?.id.orEmpty(),
+                matchedBy = "EXPLICIT"
+            )
+        }
+
+        if (activeDepts.isEmpty()) {
+            return DepartmentResolution(
+                departmentId = "",
+                department = null,
+                branchId = matchedBranch?.id.orEmpty(),
+                matchedBy = if (matchedBranch != null) "BRANCH_ONLY" else "NONE"
+            )
+        }
+
+        val normCategory = category.trim().lowercase()
+        val scoredDepts = activeDepts.map { dept ->
+            val areaCandidates = dept.serviceAreas + listOf(dept.name, dept.description)
+            val areaScore = areaCandidates.maxOfOrNull { area -> scoreAreaMatch(area, geoTexts) } ?: 0
+            val catScore = when {
+                normCategory.isBlank() -> 0
+                dept.serviceCategories.any { it.trim().equals(normCategory, ignoreCase = true) } -> 25
+                dept.serviceCategories.any { it.trim().equals("all", ignoreCase = true) } -> 10
+                else -> 0
+            }
+            Triple(dept, areaScore, areaScore + catScore)
+        }
+
+        val bestAreaDept = scoredDepts
+            .filter { it.second > 0 }
+            .maxByOrNull { it.third }
+        if (bestAreaDept != null) {
+            return DepartmentResolution(
+                departmentId = bestAreaDept.first.id,
+                department = bestAreaDept.first,
+                branchId = matchedBranch?.id.orEmpty(),
+                matchedBy = "CITY_OR_BRANCH"
+            )
+        }
+
+        val bestCategoryDept = scoredDepts
+            .filter { it.third > 0 }
+            .maxByOrNull { it.third }
+        if (bestCategoryDept != null) {
+            return DepartmentResolution(
+                departmentId = bestCategoryDept.first.id,
+                department = bestCategoryDept.first,
+                branchId = matchedBranch?.id.orEmpty(),
+                matchedBy = "CATEGORY"
+            )
+        }
+
+        return DepartmentResolution(
+            departmentId = "",
+            department = null,
+            branchId = matchedBranch?.id.orEmpty(),
+            matchedBy = "NONE"
+        )
+    }
+
+    fun resolveManagerRecipientUids(
+        departmentId: String = "",
+        department: Department? = null,
+        departments: List<Department> = emptyList(),
+        managers: List<ManagerRecord> = emptyList(),
+        excludeUid: String = ""
+    ): List<String> {
+        val opsManagers = managers.filter {
+            it.isActive && !it.isPartnerManager && it.uid.isNotBlank() && it.uid != excludeUid
+        }
+        if (opsManagers.isEmpty()) return emptyList()
+
+        val targetDept = department
+            ?: departmentId.trim().takeIf { it.isNotBlank() }?.let { id ->
+                departments.firstOrNull { it.id == id }
+            }
+
+        if (targetDept != null && targetDept.managerEmails.isNotEmpty()) {
+            val targetEmails = targetDept.managerEmails
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
+            val deptOpsUids = opsManagers
+                .filter { it.email.trim().lowercase() in targetEmails }
+                .map { it.uid }
+                .distinct()
+            if (deptOpsUids.isNotEmpty()) {
+                return deptOpsUids.take(20)
+            }
+        }
+
+        return opsManagers.map { it.uid }.distinct().take(20)
+    }
+}
+
+object NotificationFilterHelper {
+    private val CUSTOMER_HIDDEN_TYPES = setOf(
+        "NEW_JOB_PENDING",
+        "TECH_CLAIM_APPROVAL",
+        "AFFILIATE_PAYOUT_REQUEST",
+        "PARTNER_HIGH_RISK",
+        "TECH_ASSIGNED",
+        "JOB_CLAIM_DECLINED",
+        "PRODUCT_DELIVERY_ASSIGNED",
+        "PARTNER_COLLECTOR_PENDING",
+        "PARTNER_COLLECTOR_APPROVED",
+        "PARTNER_COLLECTOR_REJECTED"
+    )
+
+    private val PARTNER_MANAGER_HIDDEN_TYPES = setOf(
+        "NEW_JOB_PENDING",
+        "TECH_CLAIM_APPROVAL",
+        "TECH_ASSIGNED",
+        "JOB_CLAIM_DECLINED",
+        "PRODUCT_DELIVERY_ASSIGNED"
+    )
+
+    private val TECHNICIAN_HIDDEN_TYPES = setOf(
+        "NEW_JOB_PENDING",
+        "TECH_CLAIM_APPROVAL",
+        "AFFILIATE_PAYOUT_REQUEST",
+        "PARTNER_HIGH_RISK",
+        "PARTNER_COLLECTOR_PENDING",
+        "PARTNER_COLLECTOR_APPROVED",
+        "PARTNER_COLLECTOR_REJECTED"
+    )
+
+    private val PARTNER_COLLECTOR_ALLOWED_TYPES = setOf(
+        "COLLECTION_SCHEDULED",
+        "COLLECTION_REPORTED",
+        "PARTNER_COLLECTION_SCHEDULED",
+        "PARTNER_COLLECTION_REPORTED",
+        "PARTNER_COLLECTOR_APPROVED",
+        "PARTNER_COLLECTOR_REJECTED"
+    )
+
+    fun filterForWorkspace(
+        notifications: List<AppNotification>,
+        workspaceModeName: String,
+        currentUserId: String,
+        customerJobs: List<RepairJob> = emptyList(),
+        allJobs: List<RepairJob> = emptyList(),
+        customerOrders: List<ProductOrder> = emptyList(),
+        allOrders: List<ProductOrder> = emptyList()
+    ): List<AppNotification> {
+        val mode = workspaceModeName.trim().uppercase()
+        if (mode == "ADMIN") return notifications
+
+        val knownOtherJobIds = allJobs
+            .filter { it.customerId.isNotBlank() && it.customerId != currentUserId }
+            .map { it.id }
+            .toSet()
+        val knownOtherOrderIds = allOrders
+            .filter { it.customerId.isNotBlank() && it.customerId != currentUserId }
+            .map { it.id }
+            .toSet()
+
+        return when (mode) {
+            "CUSTOMER" -> notifications.filter { n ->
+                if (n.type.trim().uppercase() in CUSTOMER_HIDDEN_TYPES) return@filter false
+                val relId = n.relatedJobId.trim()
+                if (relId.isNotBlank() && (relId in knownOtherJobIds || relId in knownOtherOrderIds)) {
+                    return@filter false
+                }
+                true
+            }
+            "PARTNER_MANAGER" -> notifications.filter { n ->
+                n.type.trim().uppercase() !in PARTNER_MANAGER_HIDDEN_TYPES
+            }
+            "PARTNER_COLLECTOR" -> notifications.filter { n ->
+                n.type.trim().uppercase() in PARTNER_COLLECTOR_ALLOWED_TYPES
+            }
+            "TECHNICIAN" -> notifications.filter { n ->
+                n.type.trim().uppercase() !in TECHNICIAN_HIDDEN_TYPES
+            }
+            else -> notifications
+        }
+    }
+}
+
+data class WorkflowFaqItem(
+    val id: String,
+    val question: String,
+    val answer: String,
+    val categoryTag: String = "Workflow"
+)
+
+object RoleWorkflowFaqs {
+    val managerFaqs: List<WorkflowFaqItem> = listOf(
+        WorkflowFaqItem(
+            id = "mgr_open_claim_flow",
+            question = "How does the Open for Techs → Technician Claim → Approve Claim flow work?",
+            answer = "1) Review new Pending orders and tap 'Open to Techs' (or Assign Tech directly). 2) Verified technicians in that department request/claim the job from Available Jobs. 3) Tap 'Approve Claim' in Overview or Repairs to assign the technician and notify both technician and customer.",
+            categoryTag = "Dispatch"
+        ),
+        WorkflowFaqItem(
+            id = "mgr_city_dept_routing",
+            question = "How are customer requests routed by City or Branch (e.g., Lapu-Lapu City)?",
+            answer = "Set Service Cities / Branches on each Department (or create a matching Branch). When a customer enters a matching city or branch such as 'Lapu-Lapu City', WiFast automatically assigns the job to that Department and notifies only its assigned Operations Managers.",
+            categoryTag = "Departments"
+        ),
+        WorkflowFaqItem(
+            id = "mgr_edit_job_remarks",
+            question = "How do I update Job Info, Schedule Status, or Remarks?",
+            answer = "Tap 'Edit / Remarks' on any repair card in Repairs to open the pop-up editor. Ensure Device Model is filled, Problem Description is at least 5 characters, and City/Area is filled before saving.",
+            categoryTag = "Editing"
+        ),
+        WorkflowFaqItem(
+            id = "mgr_quote_and_complete",
+            question = "What happens when a customer approves a quote or taps Mark Completed?",
+            answer = "Approving a quotation advances the job to Approved and marks older pending revisions as Superseded. Technicians and Managers can also tap Mark Completed from Awaiting Approval or active states when on-site work finishes cleanly.",
+            categoryTag = "Quotations"
+        )
+    )
+
+    val partnerManagerFaqs: List<WorkflowFaqItem> = listOf(
+        WorkflowFaqItem(
+            id = "pmgr_scope",
+            question = "What can a PisoWiFi Partner Manager manage?",
+            answer = "PisoWiFi Partner Managers exclusively oversee PisoWiFi Business Partners, machine counts, share percentages, sales logs, liability thresholds, payouts, and Partner Departments without mixing repair or product orders.",
+            categoryTag = "Partners"
+        ),
+        WorkflowFaqItem(
+            id = "pmgr_revenue_chart",
+            question = "How does the Revenue Performance Dashboard calculate totals?",
+            answer = "The chart groups recorded PisoWiFi Sales Logs by month, comparing Gross Machine Sales against Partner Net Share Payouts and highlighting top-earning PisoWiFi partner sites.",
+            categoryTag = "Analytics"
+        ),
+        WorkflowFaqItem(
+            id = "pmgr_qr_risk",
+            question = "How do Partner QR codes and High-Risk liability alerts work?",
+            answer = "Each partner can generate a downloadable WFP QR tag per unit for technician maintenance booking. Whenever accumulated unpaid partner share reaches or exceeds the High-Risk threshold, a partner risk alert is raised.",
+            categoryTag = "QR & Risk"
+        )
+    )
+
+    val technicianFaqs: List<WorkflowFaqItem> = listOf(
+        WorkflowFaqItem(
+            id = "tech_claim_flow",
+            question = "Why does accepting an Open Job show 'Awaiting Manager Approval'?",
+            answer = "After you tap 'Accept Job (Notify Manager)', the controlling Department Manager or Admin must tap 'Approve Claim'. Once approved, the job moves to your 'My Jobs' tab immediately.",
+            categoryTag = "Claims"
+        ),
+        WorkflowFaqItem(
+            id = "tech_complete_awaiting",
+            question = "Can I Mark Completed if customer quotation approval is still pending?",
+            answer = "Yes. If field repairs are finished and recorded, WiFast allows you to tap 'Completed' or 'Completed & Record Job' even from Inspection or Awaiting Customer Approval.",
+            categoryTag = "Completion"
+        ),
+        WorkflowFaqItem(
+            id = "tech_field_tracking",
+            question = "When should I use On the way / Near location / Arrived chips?",
+            answer = "Tap the live arrival chips on your assigned job before traveling and upon reaching the site so the customer receives instant status notifications.",
+            categoryTag = "Tracking"
+        )
+    )
+}
+
 

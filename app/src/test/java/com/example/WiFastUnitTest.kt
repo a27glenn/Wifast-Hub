@@ -2,6 +2,7 @@ package com.example
 
 import com.example.model.CommissionEntry
 import com.example.model.JobStatus
+import com.example.model.PaymentStatus
 import com.example.model.RepairCategories
 import com.example.model.RepairJob
 import com.example.util.CommissionCalculator
@@ -10,6 +11,7 @@ import com.example.util.CurrencyFormatter
 import com.example.util.WorkflowEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -636,4 +638,714 @@ class WiFastUnitTest {
         assertEquals("+639171234567", com.example.auth.normalizePhoneToE164("639171234567"))
         assertEquals("+639171234567", com.example.auth.normalizePhoneToE164("9171234567"))
     }
+
+    @Test
+    fun `technician can mark completed even while awaiting customer quotation approval`() {
+        val awaiting = WorkflowEngine.allowedNextStatusesForTechnician(JobStatus.AWAITING_APPROVAL)
+        assertTrue(JobStatus.COMPLETED in awaiting)
+        assertFalse(JobStatus.IN_PROGRESS in awaiting)
+
+        val submitted = WorkflowEngine.allowedNextStatusesForTechnician(JobStatus.QUOTATION_SUBMITTED)
+        assertTrue(JobStatus.COMPLETED in submitted)
+
+        val inspection = WorkflowEngine.allowedNextStatusesForTechnician(JobStatus.INSPECTION)
+        assertTrue(JobStatus.COMPLETED in inspection)
+    }
+
+    @Test
+    fun `city and branch router directs Lapu-Lapu City repair to matching department and ops manager only`() {
+        val lapuDept = com.example.model.Department(
+            id = "dept_lapu",
+            name = "Lapu-Lapu City Department",
+            serviceCategories = listOf("Pisowifi Repair"),
+            serviceAreas = listOf("Lapu-Lapu City", "Mactan"),
+            managerEmails = listOf("lapumgr@gmail.com"),
+            active = true
+        )
+        val cebuDept = com.example.model.Department(
+            id = "dept_cebu",
+            name = "Cebu City Ops",
+            serviceCategories = listOf("Pisowifi Repair"),
+            serviceAreas = listOf("Cebu City"),
+            managerEmails = listOf("cebumgr@gmail.com"),
+            active = true
+        )
+        val lapuBranch = com.example.model.Branch(
+            id = "br_lapu",
+            name = "Lapu-Lapu Branch",
+            cityArea = "Lapu-Lapu City",
+            active = true
+        )
+
+        val res = com.example.util.CityDepartmentRouter.resolveDepartmentAndBranchForRepair(
+            cityArea = "Lapu-Lapu City",
+            fullAddress = "Brgy. Basak, Lapu-Lapu City",
+            category = "Pisowifi Repair",
+            departments = listOf(cebuDept, lapuDept),
+            branches = listOf(lapuBranch)
+        )
+        assertEquals("dept_lapu", res.departmentId)
+        assertEquals("br_lapu", res.branchId)
+
+        val managers = listOf(
+            com.example.model.ManagerRecord(
+                id = "lapu",
+                uid = "uid_lapu_mgr",
+                email = "lapumgr@gmail.com",
+                status = com.example.model.ManagerStatus.ACTIVE.name,
+                managerType = com.example.model.ManagerType.OPERATIONS.name
+            ),
+            com.example.model.ManagerRecord(
+                id = "cebu",
+                uid = "uid_cebu_mgr",
+                email = "cebumgr@gmail.com",
+                status = com.example.model.ManagerStatus.ACTIVE.name,
+                managerType = com.example.model.ManagerType.OPERATIONS.name
+            ),
+            com.example.model.ManagerRecord(
+                id = "partner_mgr",
+                uid = "uid_partner_mgr",
+                email = "lapumgr@gmail.com",
+                status = com.example.model.ManagerStatus.ACTIVE.name,
+                managerType = com.example.model.ManagerType.PISOWIFI_PARTNER.name
+            )
+        )
+        val recipients = com.example.util.CityDepartmentRouter.resolveManagerRecipientUids(
+            departmentId = res.departmentId,
+            department = res.department,
+            departments = listOf(cebuDept, lapuDept),
+            managers = managers
+        )
+        assertEquals(listOf("uid_lapu_mgr"), recipients)
+    }
+
+    @Test
+    fun `notification filter strictly scopes customer and partner manager notifications`() {
+        val ownJob = RepairJob(id = "job_mine", customerId = "cust_1")
+        val otherJob = RepairJob(id = "job_other", customerId = "cust_2")
+        val notifications = listOf(
+            com.example.model.AppNotification(
+                id = "n1",
+                recipientId = "cust_1",
+                type = "JOB_COMPLETED",
+                relatedJobId = "job_mine"
+            ),
+            com.example.model.AppNotification(
+                id = "n2",
+                recipientId = "cust_1",
+                type = "NEW_JOB_PENDING",
+                relatedJobId = "job_other"
+            ),
+            com.example.model.AppNotification(
+                id = "n3",
+                recipientId = "cust_1",
+                type = "TECH_CLAIM_APPROVAL",
+                relatedJobId = "job_mine"
+            ),
+            com.example.model.AppNotification(
+                id = "n4",
+                recipientId = "cust_1",
+                type = "PROGRESS_UPDATE",
+                relatedJobId = "job_other"
+            )
+        )
+        val custVisible = com.example.util.NotificationFilterHelper.filterForWorkspace(
+            notifications = notifications,
+            workspaceModeName = "CUSTOMER",
+            currentUserId = "cust_1",
+            customerJobs = listOf(ownJob),
+            allJobs = listOf(ownJob, otherJob)
+        )
+        assertEquals(listOf("n1"), custVisible.map { it.id })
+
+        val partnerMgrVisible = com.example.util.NotificationFilterHelper.filterForWorkspace(
+            notifications = notifications + com.example.model.AppNotification(
+                id = "n5",
+                recipientId = "pm_1",
+                type = "PARTNER_HIGH_RISK",
+                relatedJobId = ""
+            ),
+            workspaceModeName = "PARTNER_MANAGER",
+            currentUserId = "pm_1"
+        )
+        assertEquals(listOf("n1", "n4", "n5"), partnerMgrVisible.map { it.id })
+    }
+
+    @Test
+    fun `ai local resolver answers workflow queries and returns strict fallback when unknown`() {
+        val routingAnswer = com.example.ai.WiFastAiLocalResolver.resolveKnownSystemAnswer(
+            "Where does a Lapu-Lapu City repair request go?"
+        )
+        assertTrue(!routingAnswer.isNullOrBlank())
+        assertTrue(routingAnswer!!.contains("Lapu-Lapu City"))
+
+        assertTrue(com.example.ai.WiFastAiLocalResolver.isOutOfDomainQuery("Who won the NBA finals in 1998?"))
+        assertEquals(
+            "Sorry, it's not in my system.",
+            com.example.ai.WiFastAiAssistant.UNKNOWN_FALLBACK
+        )
+
+        assertTrue(com.example.util.RoleWorkflowFaqs.managerFaqs.isNotEmpty())
+        assertTrue(com.example.util.RoleWorkflowFaqs.partnerManagerFaqs.isNotEmpty())
+        assertTrue(com.example.util.RoleWorkflowFaqs.technicianFaqs.isNotEmpty())
+    }
+
+    @Test
+    fun `technician can mark completed when customer recorded payment and admin can approve any non-terminal job`() {
+        // Without payment recorded, ACCEPTED and DISPUTED cannot jump straight to COMPLETED
+        assertFalse(
+            JobStatus.COMPLETED in WorkflowEngine.allowedNextStatusesForTechnician(JobStatus.ACCEPTED)
+        )
+        assertFalse(
+            JobStatus.COMPLETED in WorkflowEngine.allowedNextStatusesForTechnician(JobStatus.DISPUTED)
+        )
+
+        // Once customer submits/records PARTIAL, PAID, or VERIFIED payment, COMPLETED is unlocked across active states
+        assertTrue(
+            WorkflowEngine.hasCustomerRecordedPayment(PaymentStatus.PAID.name)
+        )
+        assertTrue(
+            JobStatus.COMPLETED in WorkflowEngine.allowedNextStatusesForTechnician(
+                JobStatus.ACCEPTED,
+                PaymentStatus.PAID.name
+            )
+        )
+        assertTrue(
+            JobStatus.COMPLETED in WorkflowEngine.allowedNextStatusesForTechnician(
+                JobStatus.DISPUTED,
+                PaymentStatus.PARTIAL.name
+            )
+        )
+
+        // Admin can approve any non-terminal job or pending tech claim
+        assertTrue(WorkflowEngine.canAdminApproveJob(RepairJob(status = JobStatus.PENDING.name)))
+        assertTrue(WorkflowEngine.canAdminApproveJob(RepairJob(status = JobStatus.OPEN.name)))
+        assertTrue(WorkflowEngine.canAdminApproveJob(RepairJob(status = JobStatus.DISPUTED.name)))
+        assertTrue(
+            WorkflowEngine.canAdminApproveJob(
+                RepairJob(status = JobStatus.APPROVED.name, managerApprovalStatus = "PENDING")
+            )
+        )
+        assertFalse(
+            WorkflowEngine.canAdminApproveJob(
+                RepairJob(status = JobStatus.APPROVED.name, managerApprovalStatus = "APPROVED")
+            )
+        )
+        assertFalse(WorkflowEngine.canAdminApproveJob(RepairJob(status = JobStatus.COMPLETED.name)))
+        assertFalse(WorkflowEngine.canAdminApproveJob(RepairJob(status = JobStatus.CLOSED.name)))
+        assertFalse(WorkflowEngine.canAdminApproveJob(RepairJob(status = JobStatus.CANCELLED.name)))
+    }
+
+    @Test
+    fun `partner collector 2-slot limit, collection breakdown, unified history dedup and reset, and collector notification scope`() {
+        assertEquals(2, com.example.model.PisoWifiPartnerHelper.MAX_COLLECTORS_PER_PARTNER_MANAGER)
+
+        // Collection breakdown: Gross ₱5,000 - Bills ₱1,000 = Net ₱4,000; 60% = ₱2,400 customer share
+        val breakdown = com.example.model.PisoWifiPartnerHelper.computeCollectionBreakdown(
+            grossSalesCentavos = 500_000L,
+            billsCentavos = 100_000L,
+            sharePercent = 60.0
+        )
+        assertEquals(400_000L, breakdown.netCollectibleCentavos)
+        assertEquals(240_000L, breakdown.customerShareCentavos)
+        assertEquals(160_000L, breakdown.companyShareCentavos)
+
+        // Date parsing & formatting
+        val fallback = 1_700_000_000_000L
+        val parsed = com.example.model.PisoWifiPartnerHelper.parseDateIsoToMillis("2026-05-15", fallback)
+        assertTrue(parsed > fallback)
+        assertEquals(fallback, com.example.model.PisoWifiPartnerHelper.parseDateIsoToMillis("", fallback))
+        assertTrue(com.example.model.PisoWifiPartnerHelper.formatShortDate(parsed).contains("2026"))
+        assertEquals("—", com.example.model.PisoWifiPartnerHelper.formatShortDate(0L))
+
+        val tOld = com.example.model.PisoWifiPartnerHelper.parseDateIsoToMillis("2026-04-01")
+        val tReset = com.example.model.PisoWifiPartnerHelper.parseDateIsoToMillis("2026-04-15")
+        val tCol = com.example.model.PisoWifiPartnerHelper.parseDateIsoToMillis("2026-05-01")
+        val tRate = com.example.model.PisoWifiPartnerHelper.parseDateIsoToMillis("2026-05-02")
+        val tPay = com.example.model.PisoWifiPartnerHelper.parseDateIsoToMillis("2026-05-03")
+
+        val collections = listOf(
+            com.example.model.PartnerCollectionRecord(
+                id = "col_old",
+                partnerId = "p1",
+                partnerCode = "WFP-1",
+                collectedDateMillis = tOld,
+                grossSalesCentavos = 200_000L,
+                billsCentavos = 50_000L,
+                sharePercent = 60.0,
+                customerShareCentavos = 90_000L,
+                status = "COLLECTED",
+                collectorName = "Collector 1"
+            ),
+            com.example.model.PartnerCollectionRecord(
+                id = "col_new",
+                partnerId = "p1",
+                partnerCode = "WFP-1",
+                collectedDateMillis = tCol,
+                grossSalesCentavos = 500_000L,
+                billsCentavos = 100_000L,
+                sharePercent = 60.0,
+                customerShareCentavos = 240_000L,
+                status = "COLLECTED",
+                collectorName = "Collector 1"
+            )
+        )
+        val salesLogs = listOf(
+            // Linked duplicate for col_new must be deduplicated
+            com.example.model.PartnerSalesLog(
+                id = "log_dup",
+                partnerId = "p1",
+                collectionId = "col_new",
+                logDateMillis = tCol,
+                grossSalesCentavos = 500_000L,
+                billsCentavos = 100_000L,
+                sharePercent = 60.0,
+                shareEarnedCentavos = 240_000L
+            ),
+            com.example.model.PartnerSalesLog(
+                id = "log_rate",
+                partnerId = "p1",
+                entryType = "RATE_UPDATE",
+                logDateMillis = tRate,
+                sharePercent = 65.0,
+                notes = "Updated to 65%"
+            )
+        )
+        val payouts = listOf(
+            com.example.model.PartnerPayout(
+                id = "pay_1",
+                partnerId = "p1",
+                amountCentavos = 120_000L,
+                sharePercent = 65.0,
+                paidAtMillis = tPay,
+                method = "GCash",
+                referenceNumber = "GC-55"
+            )
+        )
+
+        val fullHistory = com.example.model.PisoWifiPartnerHelper.buildUnifiedPartnerHistory(
+            salesLogs = salesLogs,
+            payouts = payouts,
+            collections = collections,
+            resetAtMillis = 0L
+        )
+        assertEquals(4, fullHistory.size)
+        assertFalse(fullHistory.any { it.id == "log_log_dup" })
+
+        val afterReset = com.example.model.PisoWifiPartnerHelper.buildUnifiedPartnerHistory(
+            salesLogs = salesLogs,
+            payouts = payouts,
+            collections = collections,
+            resetAtMillis = tReset
+        )
+        assertEquals(3, afterReset.size)
+        assertEquals(listOf("PAYOUT", "RATE_UPDATE", "COLLECTION"), afterReset.map { it.kind })
+
+        // PARTNER_COLLECTOR notifications only show collection and collector approval alerts
+        val collectorNotifs = com.example.util.NotificationFilterHelper.filterForWorkspace(
+            notifications = listOf(
+                com.example.model.AppNotification(id = "n1", recipientId = "col_1", type = "NEW_JOB_PENDING"),
+                com.example.model.AppNotification(id = "n2", recipientId = "col_1", type = "COLLECTION_SCHEDULED"),
+                com.example.model.AppNotification(id = "n3", recipientId = "col_1", type = "PARTNER_COLLECTION_REPORTED"),
+                com.example.model.AppNotification(id = "n4", recipientId = "col_1", type = "JOB_COMPLETED"),
+                com.example.model.AppNotification(id = "n5", recipientId = "col_1", type = "PARTNER_COLLECTOR_APPROVED"),
+                com.example.model.AppNotification(id = "n6", recipientId = "col_1", type = "PARTNER_COLLECTOR_PENDING")
+            ),
+            workspaceModeName = "PARTNER_COLLECTOR",
+            currentUserId = "col_1"
+        )
+        assertEquals(listOf("n2", "n3", "n5"), collectorNotifs.map { it.id })
+
+        val custNotifs = com.example.util.NotificationFilterHelper.filterForWorkspace(
+            notifications = listOf(
+                com.example.model.AppNotification(id = "c1", recipientId = "u1", type = "PARTNER_COLLECTOR_PENDING"),
+                com.example.model.AppNotification(id = "c2", recipientId = "u1", type = "PARTNER_COLLECTOR_APPROVED"),
+                com.example.model.AppNotification(id = "c3", recipientId = "u1", type = "PARTNER_COLLECTOR_REJECTED"),
+                com.example.model.AppNotification(id = "c4", recipientId = "u1", type = "PARTNER_PAYOUT_PAID")
+            ),
+            workspaceModeName = "CUSTOMER",
+            currentUserId = "u1"
+        )
+        assertEquals(listOf("c4"), custNotifs.map { it.id })
+    }
+
+    @Test
+    fun `resolveCollectorSaveStatus enforces pending hire for partner manager and approval for admin`() {
+        assertEquals(
+            "PENDING",
+            com.example.model.PisoWifiPartnerHelper.resolveCollectorSaveStatus(
+                requestedStatus = "ACTIVE",
+                isAdmin = false,
+                existingStatus = ""
+            )
+        )
+        assertEquals(
+            "PENDING",
+            com.example.model.PisoWifiPartnerHelper.resolveCollectorSaveStatus(
+                requestedStatus = "ACTIVE",
+                isAdmin = false,
+                existingStatus = "PENDING"
+            )
+        )
+        assertEquals(
+            "SUSPENDED",
+            com.example.model.PisoWifiPartnerHelper.resolveCollectorSaveStatus(
+                requestedStatus = "SUSPENDED",
+                isAdmin = false,
+                existingStatus = "ACTIVE"
+            )
+        )
+        assertEquals(
+            "PENDING",
+            com.example.model.PisoWifiPartnerHelper.resolveCollectorSaveStatus(
+                requestedStatus = "PENDING",
+                isAdmin = false,
+                existingStatus = "REJECTED"
+            )
+        )
+        assertEquals(
+            "ACTIVE",
+            com.example.model.PisoWifiPartnerHelper.resolveCollectorSaveStatus(
+                requestedStatus = "ACTIVE",
+                isAdmin = true,
+                existingStatus = "PENDING"
+            )
+        )
+        assertEquals(
+            "REJECTED",
+            com.example.model.PisoWifiPartnerHelper.resolveCollectorSaveStatus(
+                requestedStatus = "REJECTED",
+                isAdmin = true,
+                existingStatus = "PENDING"
+            )
+        )
+    }
+
+    @Test
+    fun `language translations support English Tagalog and Bisaya`() {
+        assertEquals(com.example.util.AppLanguage.TAGALOG, com.example.util.AppLanguage.fromCode("tl"))
+        assertEquals(com.example.util.AppLanguage.TAGALOG, com.example.util.AppLanguage.fromCode("Tagalog"))
+        assertEquals(com.example.util.AppLanguage.BISAYA, com.example.util.AppLanguage.fromCode("bis"))
+        assertEquals(com.example.util.AppLanguage.BISAYA, com.example.util.AppLanguage.fromCode("cebuano"))
+        assertEquals(com.example.util.AppLanguage.ENGLISH, com.example.util.AppLanguage.fromCode("en"))
+
+        val en = com.example.util.AppTranslations.forLanguage(com.example.util.AppLanguage.ENGLISH)
+        val tl = com.example.util.AppTranslations.forLanguage(com.example.util.AppLanguage.TAGALOG)
+        val bis = com.example.util.AppTranslations.forLanguage(com.example.util.AppLanguage.BISAYA)
+
+        assertNotEquals(en.partnerHistoryTitle, tl.partnerHistoryTitle)
+        assertNotEquals(en.partnerHistoryTitle, bis.partnerHistoryTitle)
+        assertNotEquals(tl.partnerHistoryTitle, bis.partnerHistoryTitle)
+        assertTrue(tl.totalGrossAmountLabel.isNotBlank())
+        assertTrue(bis.totalAmountSharedLabel.isNotBlank())
+    }
+
+    @Test
+    fun `partner history summarizes gross amount and amount shared including derived payout gross`() {
+        assertEquals(
+            200_000L,
+            com.example.model.PisoWifiPartnerHelper.resolvePayoutGrossCentavos(
+                amountCentavos = 120_000L,
+                sharePercent = 60.0
+            )
+        )
+        assertEquals(
+            250_000L,
+            com.example.model.PisoWifiPartnerHelper.resolvePayoutGrossCentavos(
+                amountCentavos = 120_000L,
+                sharePercent = 60.0,
+                explicitGrossCentavos = 250_000L
+            )
+        )
+
+        val tCol = com.example.model.PisoWifiPartnerHelper.parseDateIsoToMillis("2026-06-01")
+        val tPay = com.example.model.PisoWifiPartnerHelper.parseDateIsoToMillis("2026-06-02")
+        val history = com.example.model.PisoWifiPartnerHelper.buildUnifiedPartnerHistory(
+            salesLogs = emptyList(),
+            collections = listOf(
+                com.example.model.PartnerCollectionRecord(
+                    id = "c1",
+                    partnerId = "p1",
+                    collectedDateMillis = tCol,
+                    grossSalesCentavos = 500_000L,
+                    billsCentavos = 100_000L,
+                    sharePercent = 60.0,
+                    customerShareCentavos = 240_000L,
+                    status = "COLLECTED"
+                )
+            ),
+            payouts = listOf(
+                com.example.model.PartnerPayout(
+                    id = "pay1",
+                    partnerId = "p1",
+                    amountCentavos = 150_000L,
+                    sharePercent = 60.0,
+                    paidAtMillis = tPay
+                )
+            )
+        )
+        val payoutEntry = history.first { it.kind == "PAYOUT" }
+        assertEquals(250_000L, payoutEntry.grossSalesCentavos)
+        assertEquals(150_000L, payoutEntry.shareEarnedCentavos)
+
+        val (totalGross, totalShared) = com.example.model.PisoWifiPartnerHelper.summarizeHistoryTotals(history)
+        assertEquals(750_000L, totalGross)
+        assertEquals(390_000L, totalShared)
+    }
+
+    @Test
+    fun `technician reschedule or delay returns job order to open jobs board`() {
+        assertTrue(
+            com.example.util.WorkflowEngine.shouldReturnJobToOpenOnScheduleChange(
+                isTechnicianActor = true,
+                scheduleStatus = com.example.model.JobScheduleStatus.RESCHEDULED,
+                rescheduledByCustomer = false
+            )
+        )
+        assertTrue(
+            com.example.util.WorkflowEngine.shouldReturnJobToOpenOnScheduleChange(
+                isTechnicianActor = true,
+                scheduleStatus = com.example.model.JobScheduleStatus.DELAYED,
+                rescheduledByCustomer = false
+            )
+        )
+        assertTrue(
+            com.example.util.WorkflowEngine.shouldReturnJobToOpenOnScheduleChange(
+                isTechnicianActor = true,
+                scheduleStatus = com.example.model.JobScheduleStatus.ON_SCHEDULE,
+                rescheduledByCustomer = true
+            )
+        )
+        assertFalse(
+            com.example.util.WorkflowEngine.shouldReturnJobToOpenOnScheduleChange(
+                isTechnicianActor = true,
+                scheduleStatus = com.example.model.JobScheduleStatus.ON_SCHEDULE,
+                rescheduledByCustomer = false
+            )
+        )
+        assertFalse(
+            com.example.util.WorkflowEngine.shouldReturnJobToOpenOnScheduleChange(
+                isTechnicianActor = false,
+                scheduleStatus = com.example.model.JobScheduleStatus.RESCHEDULED,
+                rescheduledByCustomer = true
+            )
+        )
+    }
+
+    @Test
+    fun `pisowifi partners auto match area coverage and filter strictly per partner manager`() {
+        val partnerDepts = listOf(
+            com.example.model.PartnerDepartment(
+                id = "pdept_lapu",
+                name = "Lapu-Lapu PisoWiFi",
+                coverageAreas = listOf("Lapu-Lapu City", "Mactan"),
+                branchId = "br_lapu",
+                branchName = "Lapu Hub",
+                managerEmails = listOf("lapu.pm@wifast.ph"),
+                active = true
+            ),
+            com.example.model.PartnerDepartment(
+                id = "pdept_cebu",
+                name = "Cebu PisoWiFi",
+                coverageAreas = listOf("Cebu City", "Mandaue City"),
+                branchId = "br_cebu",
+                branchName = "Cebu Hub",
+                managerEmails = listOf("cebu.pm@wifast.ph"),
+                active = true
+            )
+        )
+        val branches = listOf(
+            com.example.model.Branch(
+                id = "br_lapu",
+                name = "Lapu Hub",
+                cityArea = "Lapu-Lapu City",
+                coverageAreas = listOf("Lapu-Lapu City", "Mactan"),
+                partnerManagerEmails = listOf("lapu.pm@wifast.ph"),
+                active = true
+            ),
+            com.example.model.Branch(
+                id = "br_cebu",
+                name = "Cebu Hub",
+                cityArea = "Cebu City",
+                coverageAreas = listOf("Cebu City", "Mandaue City"),
+                partnerManagerEmails = listOf("cebu.pm@wifast.ph"),
+                active = true
+            )
+        )
+        val partnerMgrs = listOf(
+            com.example.model.ManagerRecord(
+                id = "lapu_pm",
+                email = "lapu.pm@wifast.ph",
+                displayName = "Lapu Partner Mgr",
+                status = com.example.model.ManagerStatus.ACTIVE.name,
+                managerType = com.example.model.ManagerType.PISOWIFI_PARTNER.name
+            ),
+            com.example.model.ManagerRecord(
+                id = "cebu_pm",
+                email = "cebu.pm@wifast.ph",
+                displayName = "Cebu Partner Mgr",
+                status = com.example.model.ManagerStatus.ACTIVE.name,
+                managerType = com.example.model.ManagerType.PISOWIFI_PARTNER.name
+            )
+        )
+
+        val resolved = com.example.model.PisoWifiPartnerHelper.resolvePartnerAssignmentForArea(
+            cityArea = "Mactan",
+            partnerDepartments = partnerDepts,
+            branches = branches,
+            partnerManagers = partnerMgrs
+        )
+        assertEquals("pdept_lapu", resolved.departmentId)
+        assertEquals("br_lapu", resolved.branchId)
+        assertEquals("lapu.pm@wifast.ph", resolved.assignedManagerEmail)
+        assertEquals("Lapu Partner Mgr", resolved.assignedManagerName)
+
+        val pLapu = com.example.model.PisoWifiPartner(
+            id = "p1",
+            cityArea = "Mactan",
+            departmentId = "pdept_lapu",
+            branchId = "br_lapu",
+            assignedManagerEmail = "lapu.pm@wifast.ph"
+        )
+        val pSegregatedToCebu = com.example.model.PisoWifiPartner(
+            id = "p2",
+            cityArea = "Mactan",
+            departmentId = "pdept_lapu",
+            branchId = "br_lapu",
+            assignedManagerEmail = "cebu.pm@wifast.ph"
+        )
+        val pAreaFallback = com.example.model.PisoWifiPartner(
+            id = "p3",
+            cityArea = "Mandaue City",
+            departmentId = "",
+            branchId = "",
+            assignedManagerEmail = ""
+        )
+        val allPartners = listOf(pLapu, pSegregatedToCebu, pAreaFallback)
+
+        val lapuScoped = com.example.model.PisoWifiPartnerHelper.filterPartnersForPartnerManager(
+            managerEmail = "lapu.pm@wifast.ph",
+            isAdmin = false,
+            partners = allPartners,
+            partnerDepartments = partnerDepts,
+            branches = branches
+        )
+        assertEquals(listOf("p1"), lapuScoped.map { it.id })
+
+        val cebuScoped = com.example.model.PisoWifiPartnerHelper.filterPartnersForPartnerManager(
+            managerEmail = "cebu.pm@wifast.ph",
+            isAdmin = false,
+            partners = allPartners,
+            partnerDepartments = partnerDepts,
+            branches = branches
+        )
+        assertEquals(listOf("p2", "p3"), cebuScoped.map { it.id })
+
+        val adminAll = com.example.model.PisoWifiPartnerHelper.filterPartnersForPartnerManager(
+            managerEmail = "",
+            isAdmin = true,
+            partners = allPartners,
+            partnerDepartments = partnerDepts,
+            branches = branches
+        )
+        assertEquals(3, adminAll.size)
+    }
+
+    @Test
+    fun `visitor monitor helper computes online idle offline counts filters by platform and formats labels`() {
+        val now = 1_800_000_000_000L
+        val sessions = listOf(
+            com.example.model.VisitorSession(
+                id = "web_guest_1",
+                sessionId = "web_guest_1",
+                visitorName = "Guest Visitor",
+                visitorRole = "GUEST",
+                platform = "WEB",
+                surface = "STOREFRONT",
+                activeTab = "public-storefront",
+                status = "ONLINE",
+                lastSeenAtMillis = now - 8_000L
+            ),
+            com.example.model.VisitorSession(
+                id = "and_cust_1",
+                sessionId = "and_cust_1",
+                visitorName = "Maria",
+                visitorRole = "CUSTOMER",
+                platform = "ANDROID",
+                surface = "CUSTOMER_WORKSPACE",
+                activeTab = "HOME",
+                status = "ONLINE",
+                lastSeenAtMillis = now - (com.example.model.VisitorMonitorHelper.ONLINE_WINDOW_MILLIS + 10_000L)
+            ),
+            com.example.model.VisitorSession(
+                id = "win_mgr_1",
+                sessionId = "win_mgr_1",
+                visitorName = "Ops Manager",
+                visitorRole = "MANAGER",
+                platform = "WINDOWS",
+                surface = "MANAGER_WORKSPACE",
+                activeTab = "mgr-overview",
+                status = "IDLE",
+                lastSeenAtMillis = now - 25_000L
+            ),
+            com.example.model.VisitorSession(
+                id = "web_expired_1",
+                sessionId = "web_expired_1",
+                visitorName = "Expired Web",
+                visitorRole = "GUEST",
+                platform = "WEB",
+                surface = "STOREFRONT",
+                status = "ONLINE",
+                lastSeenAtMillis = now - (com.example.model.VisitorMonitorHelper.IDLE_WINDOW_MILLIS + 30_000L)
+            ),
+            com.example.model.VisitorSession(
+                id = "and_signed_out",
+                sessionId = "and_signed_out",
+                visitorName = "Signed Out",
+                visitorRole = "CUSTOMER",
+                platform = "ANDROID",
+                surface = "CUSTOMER_WORKSPACE",
+                status = "OFFLINE",
+                lastSeenAtMillis = now - 2_000L
+            )
+        )
+
+        assertEquals("ONLINE", com.example.model.VisitorMonitorHelper.effectiveState(sessions[0], now))
+        assertEquals("IDLE", com.example.model.VisitorMonitorHelper.effectiveState(sessions[1], now))
+        assertEquals("IDLE", com.example.model.VisitorMonitorHelper.effectiveState(sessions[2], now))
+        assertEquals("OFFLINE", com.example.model.VisitorMonitorHelper.effectiveState(sessions[3], now))
+        assertEquals("OFFLINE", com.example.model.VisitorMonitorHelper.effectiveState(sessions[4], now))
+
+        val summary = com.example.model.VisitorMonitorHelper.summarize(sessions, now)
+        assertEquals(3, summary.liveTotal)
+        assertEquals(1, summary.onlineCount)
+        assertEquals(2, summary.idleCount)
+        assertEquals(2, summary.offlineCount)
+        assertEquals(1, summary.webCount)
+        assertEquals(1, summary.androidCount)
+        assertEquals(1, summary.windowsCount)
+        assertEquals(1, summary.guestCount)
+        assertEquals(1, summary.customerCount)
+        assertEquals(1, summary.managerCount)
+        assertTrue(summary.topSurfaces.isNotEmpty())
+
+        assertEquals(
+            listOf("web_guest_1", "win_mgr_1", "and_cust_1"),
+            com.example.model.VisitorMonitorHelper.filterSessions(sessions, "ALL_LIVE", includeOffline = false, nowMillis = now).map { it.id }
+        )
+        assertEquals(
+            listOf("web_guest_1", "web_expired_1"),
+            com.example.model.VisitorMonitorHelper.filterSessions(sessions, "GUESTS", includeOffline = true, nowMillis = now).map { it.id }
+        )
+        assertEquals(
+            "Public Storefront • public-storefront",
+            com.example.model.VisitorMonitorHelper.formatSurfaceLabel("STOREFRONT", "public-storefront")
+        )
+        assertEquals("Just now", com.example.model.VisitorMonitorHelper.formatRelativeLastSeen(now - 5_000L, now))
+        assertEquals("3m ago", com.example.model.VisitorMonitorHelper.formatRelativeLastSeen(now - 180_000L, now))
+    }
 }
+
+
+
+

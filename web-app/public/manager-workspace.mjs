@@ -20,12 +20,29 @@ import {
   computeRoiBreakEven,
   shouldTriggerAutoPayout,
   buildPartnerRevenueAnalytics,
+  canAdminApproveJob,
   exportPartnersCsv,
   formatActionableErrorWithNextStep,
+  filterNotificationsForWorkspace,
+  MANAGER_WORKFLOW_FAQS,
+  PARTNER_MANAGER_WORKFLOW_FAQS,
+  MAX_COLLECTORS_PER_PARTNER_MANAGER,
+  buildUnifiedPartnerHistory,
+  computeCollectionBreakdown,
+  formatShortDate,
+  parseDateInputToMillis,
+  resolvePayoutGrossCentavos,
+  summarizePartnerHistory,
+  translateUi,
+  filterPartnersForPartnerManager,
+  resolvePartnerAssignmentForArea,
+  resolveManagerType,
   PISOWIFI_PARTNER_AGREEMENT_TEXT
 } from "./shared-logic.mjs";
 
 import {
+  adminApproveJobRequest,
+  adminApprovePartnerCollector,
   adminVerifyPayment,
   assignTechnicianToJob,
   assignTechnicianToProductOrder,
@@ -34,6 +51,7 @@ import {
   deleteDepartment,
   deleteMarketplaceBanner,
   deleteNotification,
+  deletePartnerCollector,
   deleteProduct,
   deleteRepairJob,
   deleteTechnicianAccount,
@@ -48,14 +66,18 @@ import {
   processPartnerPayout,
   publishJobToOpen,
   recordPartnerSaleAndCheckRisk,
+  resetManagerPartnerHistory,
   reviewTechnicianClaim,
   saveBranch,
   saveDepartment,
   saveManagerOperationalSettings,
   saveMarketplaceBanner,
+  savePartnerCollector,
   savePartnerDepartment,
   saveProduct,
+  schedulePartnerCollection,
   setTechnicianApprovalStatus,
+  submitCollectorCollectionReport,
   updateAffiliateReferralStatus,
   updateJobInfoAndRemarks,
   updateManagerProfileSelf,
@@ -84,16 +106,19 @@ export const MANAGER_TABS = [
   { id: "mgr-customers", icon: "👥", title: "Registered Customers", subtitle: "View customer profiles, phone numbers, and job volume." },
   { id: "mgr-techs", icon: "👷", title: "Technicians Directory", subtitle: "Create, approve, suspend, or remove technician accounts." },
   { id: "mgr-repairs", icon: "🔧", title: "Repair Dispatch & Job Orders", subtitle: "Review new requests, approve claims, assign techs, or mark jobs completed." },
-  { id: "mgr-branches", icon: "📍", title: "Branches & Coverage", subtitle: "Configure active WiFast branches to control regional coverage notices." },
-  { id: "mgr-depts", icon: "🏢", title: "Departments", subtitle: "Organize service categories, 2+ managers, and technicians per department." },
   { id: "mgr-shop", icon: "🛒", title: "Marketplace, Banners & Deliveries", subtitle: "Manage products, clickable promo banners, and online/offline delivery couriers." },
   { id: "mgr-analytics", icon: "📈", title: "Revenue Charts, Rates & Beep Sound", subtitle: "Daily/weekly/monthly revenue, editable rates & links, notification beep & affiliate payouts." },
   { id: "mgr-alerts", icon: "🔔", title: "Alerts & Web App", subtitle: "Live notifications, browser push alerts, and installable web app." }
 ];
 
 export const PARTNER_MANAGER_TABS = [
-  { id: "pm-partners", icon: "📡", title: "PisoWiFi Business Partners", subtitle: "Dedicated workspace for PisoWiFi partners, partner departments, sales logs, payouts & agreements." },
+  { id: "pm-partners", icon: "📡", title: "PisoWiFi Business Partners", subtitle: "Dedicated workspace for PisoWiFi partners, 2 dedicated collectors, collection schedules, dated shares & history." },
   { id: "pm-alerts", icon: "🔔", title: "Alerts & Web App", subtitle: "Live notifications, browser push alerts, and installable web app." }
+];
+
+export const PARTNER_COLLECTOR_TABS = [
+  { id: "col-collections", icon: "🪙", title: "PisoWiFi Coin Collections", subtitle: "Collect coins/money by scheduled date and report gross sales, bills & customer partner shares." },
+  { id: "col-alerts", icon: "🔔", title: "Alerts & Schedule Updates", subtitle: "Real-time notifications for assigned collection schedules." }
 ];
 
 const mgrUiState = {
@@ -115,11 +140,14 @@ const mgrUiState = {
   repairSearch: "",
   createJobForCustomerId: null,
   editingBranchId: null,
+  branchPartnerMgrs: new Set(),
   selectedPartnerId: null,
   partnerFilterDeptId: "ALL",
   roiHardwarePesos: 18500,
   roiMonthlyRevPesos: 4800,
-  roiSharePct: 60
+  roiSharePct: 60,
+  selectedCollectionPartnerId: "",
+  activeScheduleIdForReport: ""
 };
 
 export function renderManagerOverviewTab(panel, ctx) {
@@ -143,6 +171,7 @@ export function renderManagerOverviewTab(panel, ctx) {
 
   const mgrRec = ctx.state.roleAuth.myManagerRecord;
   const userEmail = ctx.state.currentUser?.email || "";
+  const isAdminUser = Boolean(ctx.state.roleAuth?.isAdmin);
 
   panel.innerHTML = `
     <div class="grid-3">
@@ -175,6 +204,7 @@ export function renderManagerOverviewTab(panel, ctx) {
                 <div class="small muted mt-8">Technician <strong>${escapeHtml(job.requestedTechnicianName || "Technician")}</strong> requested this job • 📍 ${escapeHtml(job.cityArea)}</div>
               </div>
               <div class="row-gap">
+                ${isAdminUser && canAdminApproveJob(job) ? `<button class="btn btn-primary btn-sm" data-mgr-admin-approve="${escapeHtml(job.id)}" type="button">✓ Admin Approve Request</button>` : ""}
                 <button class="btn btn-emerald btn-sm" data-mgr-approve-claim="${escapeHtml(job.id)}" type="button">Approve Claim</button>
                 <button class="btn btn-danger btn-sm" data-mgr-decline-claim="${escapeHtml(job.id)}" type="button">Decline</button>
               </div>
@@ -202,6 +232,7 @@ export function renderManagerOverviewTab(panel, ctx) {
                 <div class="small muted mt-8">👤 ${escapeHtml(job.customerName)} • 📍 ${escapeHtml(job.cityArea)}</div>
               </div>
               <div class="row-gap">
+                ${isAdminUser && canAdminApproveJob(job) ? `<button class="btn btn-emerald btn-sm" data-mgr-admin-approve="${escapeHtml(job.id)}" type="button">✓ Approve Request</button>` : ""}
                 <button class="btn btn-primary btn-sm" data-mgr-publish="${escapeHtml(job.id)}" type="button">Open for Techs</button>
                 <button class="btn btn-outline btn-sm" data-mgr-open-job="${escapeHtml(job.id)}" type="button">Assign / Details</button>
               </div>
@@ -276,7 +307,35 @@ export function renderManagerOverviewTab(panel, ctx) {
           : `<div class="card"><h3>Admin Oversight Active</h3><p class="small muted">You are viewing the Manager Operations Dashboard with elevated permissions.</p></div>`
       }
     </div>
+
+    <div class="card mt-12" id="mgrWorkflowFaqCard">
+      <h3>❓ Manager Workflow Guide &amp; FAQ</h3>
+      <div class="mt-8">
+        ${MANAGER_WORKFLOW_FAQS.map(
+          (item) => `
+          <details class="faq-details">
+            <summary>${escapeHtml(item.q)}</summary>
+            <p class="small muted mt-8">${escapeHtml(item.a)}</p>
+          </details>`
+        ).join("")}
+      </div>
+    </div>
   `;
+
+  panel.querySelectorAll("[data-mgr-admin-approve]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const job = jobs.find((j) => j.id === btn.dataset.mgrAdminApprove);
+      if (!job) return;
+      btn.disabled = true;
+      try {
+        await adminApproveJobRequest(job, ctx.getActorName());
+        ctx.showToast(`Approved request ${job.jobCode}!`);
+      } catch (err) {
+        ctx.showToast(err.message, true);
+        btn.disabled = false;
+      }
+    });
+  });
 
   panel.querySelectorAll("[data-mgr-approve-claim]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -812,34 +871,53 @@ export function renderRepairDispatchTab(panel, ctx) {
     ${
       editingJob
         ? `
-      <form id="mgrEditJobForm" class="card mt-12">
-        <div class="row-between">
-          <h3>Edit Job Info &amp; Remarks (${escapeHtml(editingJob.jobCode)})</h3>
-          <button id="mgrCancelEditJob" class="btn btn-outline btn-sm" type="button">Cancel</button>
+      <div id="mgrEditJobModalBackdrop" class="modal-backdrop">
+        <div class="modal-card" style="max-width:640px;">
+          <form id="mgrEditJobForm">
+            <div class="row-between">
+              <div>
+                <h3>✏️ Edit Job Info &amp; Remarks (${escapeHtml(editingJob.jobCode)})</h3>
+                <div class="small muted">${escapeHtml(editingJob.category)} • Customer: ${escapeHtml(editingJob.customerName || "Customer")}</div>
+              </div>
+              <button id="mgrCancelEditJob" class="btn btn-outline btn-sm" type="button">✕ Close</button>
+            </div>
+            <div id="ejErrorBanner" class="banner error mt-8 hidden"></div>
+            <div class="form-grid mt-12">
+              <label>Device Model * <input id="ejModel" type="text" value="${escapeHtml(editingJob.deviceModel)}" required /></label>
+              <label>City / Area * <input id="ejCity" type="text" value="${escapeHtml(editingJob.cityArea)}" required /></label>
+              <label>Preferred Schedule <input id="ejSched" type="text" value="${escapeHtml(editingJob.preferredSchedule || "Flexible")}" /></label>
+              <label>
+                Schedule Status
+                <select id="ejSchedStatus">
+                  <option value="ON_SCHEDULE" ${(editingJob.scheduleStatus || "ON_SCHEDULE") === "ON_SCHEDULE" ? "selected" : ""}>On Schedule</option>
+                  <option value="RESCHEDULED" ${editingJob.scheduleStatus === "RESCHEDULED" ? "selected" : ""}>Rescheduled</option>
+                  <option value="DELAYED" ${editingJob.scheduleStatus === "DELAYED" ? "selected" : ""}>Delayed</option>
+                </select>
+              </label>
+              <label>
+                Department
+                <select id="ejDept">
+                  <option value="">Auto-Match by City / Category</option>
+                  ${ctx.state.departments
+                    .map(
+                      (d) => `<option value="${escapeHtml(d.id)}" ${editingJob.departmentId === d.id ? "selected" : ""}>${escapeHtml(d.name)}</option>`
+                    )
+                    .join("")}
+                </select>
+              </label>
+            </div>
+            <label class="mt-8">Problem Description * <textarea id="ejDesc" rows="2" required>${escapeHtml(editingJob.problemDescription)}</textarea></label>
+            <div class="form-grid mt-8">
+              <label>Schedule Remarks <input id="ejRemarks" type="text" value="${escapeHtml(editingJob.scheduleRemarks || "")}" placeholder="Dispatch remarks for team/customer" /></label>
+              <label>Latest Notes <input id="ejNotes" type="text" value="${escapeHtml(editingJob.latestNotes || "")}" /></label>
+            </div>
+            <div class="row-gap mt-12">
+              <button id="ejSaveBtn" class="btn btn-primary btn-sm" type="submit">Save Job Updates</button>
+              <button id="mgrCancelEditJobFooter" class="btn btn-outline btn-sm" type="button">Cancel</button>
+            </div>
+          </form>
         </div>
-        <div class="form-grid mt-12">
-          <label>Device Model * <input id="ejModel" type="text" value="${escapeHtml(editingJob.deviceModel)}" required /></label>
-          <label>City / Area * <input id="ejCity" type="text" value="${escapeHtml(editingJob.cityArea)}" required /></label>
-          <label>Preferred Schedule <input id="ejSched" type="text" value="${escapeHtml(editingJob.preferredSchedule || "Flexible")}" /></label>
-          <label>
-            Department
-            <select id="ejDept">
-              <option value="">None</option>
-              ${ctx.state.departments
-                .map(
-                  (d) => `<option value="${escapeHtml(d.id)}" ${editingJob.departmentId === d.id ? "selected" : ""}>${escapeHtml(d.name)}</option>`
-                )
-                .join("")}
-            </select>
-          </label>
-        </div>
-        <label class="mt-8">Problem Description * <textarea id="ejDesc" rows="2" required>${escapeHtml(editingJob.problemDescription)}</textarea></label>
-        <div class="form-grid mt-8">
-          <label>Schedule Remarks <input id="ejRemarks" type="text" value="${escapeHtml(editingJob.scheduleRemarks || "")}" placeholder="Dispatch remarks for team/customer" /></label>
-          <label>Latest Notes <input id="ejNotes" type="text" value="${escapeHtml(editingJob.latestNotes || "")}" /></label>
-        </div>
-        <button id="ejSaveBtn" class="btn btn-primary btn-sm mt-12" type="submit">Save Job Updates</button>
-      </form>`
+      </div>`
         : ""
     }
 
@@ -882,6 +960,7 @@ export function renderRepairDispatchTab(panel, ctx) {
               <div class="small muted">👤 ${escapeHtml(job.customerName)} • 📍 ${escapeHtml(job.cityArea)} • 👷 ${escapeHtml(job.technicianName || "Unassigned")} ${job.preferredSchedule ? `• 📅 ${escapeHtml(job.preferredSchedule)}` : ""} ${Number(job.quotedTotalCentavos) > 0 ? `• 🧾 ${escapeHtml(formatCentavos(job.quotedTotalCentavos))}` : ""}</div>
 
               <div class="row-gap mt-12">
+                ${isAdminUser && canAdminApproveJob(job) ? `<button class="btn btn-emerald btn-sm" data-adm-approve-job="${escapeHtml(job.id)}" type="button">✓ Approve Request</button>` : ""}
                 ${job.status === "PENDING" ? `<button class="btn btn-emerald btn-sm" data-pub-job="${escapeHtml(job.id)}" type="button">Open for Techs</button>` : ""}
                 ${
                   job.requestedTechnicianId && job.managerApprovalStatus === "PENDING"
@@ -935,14 +1014,21 @@ export function renderRepairDispatchTab(panel, ctx) {
       renderRepairDispatchTab(panel, ctx);
     })
   );
-  panel.querySelector("#mgrCancelEditJob")?.addEventListener("click", () => {
+  const closeEditJobPopup = () => {
     mgrUiState.editingJobId = null;
     renderRepairDispatchTab(panel, ctx);
+  };
+  panel.querySelector("#mgrCancelEditJob")?.addEventListener("click", closeEditJobPopup);
+  panel.querySelector("#mgrCancelEditJobFooter")?.addEventListener("click", closeEditJobPopup);
+  panel.querySelector("#mgrEditJobModalBackdrop")?.addEventListener("click", (ev) => {
+    if (ev.target.id === "mgrEditJobModalBackdrop") closeEditJobPopup();
   });
   panel.querySelector("#mgrEditJobForm")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (!editingJob) return;
     const btn = panel.querySelector("#ejSaveBtn");
+    const errBox = panel.querySelector("#ejErrorBanner");
+    if (errBox) errBox.classList.add("hidden");
     btn.disabled = true;
     try {
       await updateJobInfoAndRemarks(
@@ -951,21 +1037,42 @@ export function renderRepairDispatchTab(panel, ctx) {
           deviceModel: panel.querySelector("#ejModel").value,
           cityArea: panel.querySelector("#ejCity").value,
           preferredSchedule: panel.querySelector("#ejSched").value,
+          scheduleStatus: panel.querySelector("#ejSchedStatus")?.value || "ON_SCHEDULE",
           departmentId: panel.querySelector("#ejDept").value,
           problemDescription: panel.querySelector("#ejDesc").value,
           scheduleRemarks: panel.querySelector("#ejRemarks").value,
           latestNotes: panel.querySelector("#ejNotes").value
         },
         ctx.getActorName(),
-        ctx.getActorRole()
+        ctx.getActorRole(),
+        ctx.state.departments || []
       );
       mgrUiState.editingJobId = null;
       ctx.showToast(`Updated ${editingJob.jobCode}!`);
+      renderRepairDispatchTab(panel, ctx);
     } catch (err) {
+      if (errBox) {
+        errBox.textContent = err.message || "Unable to update job info.";
+        errBox.classList.remove("hidden");
+      }
       ctx.showToast(err.message, true);
       btn.disabled = false;
     }
   });
+  panel.querySelectorAll("[data-adm-approve-job]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const job = sorted.find((j) => j.id === btn.dataset.admApproveJob);
+      if (!job) return;
+      btn.disabled = true;
+      try {
+        await adminApproveJobRequest(job, ctx.getActorName());
+        ctx.showToast(`Approved job request ${job.jobCode}!`);
+      } catch (err) {
+        ctx.showToast(err.message, true);
+        btn.disabled = false;
+      }
+    })
+  );
   panel.querySelectorAll("[data-pub-job]").forEach((btn) =>
     btn.addEventListener("click", async () => {
       const job = sorted.find((j) => j.id === btn.dataset.pubJob);
@@ -1075,6 +1182,7 @@ export function renderDepartmentsTab(panel, ctx) {
           <label>Max Managers (min 2) <input id="deptMaxMgr" type="number" min="2" max="20" value="${escapeHtml(editing?.maxManagers || 2)}" /></label>
         </div>
         <label class="mt-8">Description <input id="deptDesc" type="text" value="${escapeHtml(editing?.description || "")}" placeholder="Responsibilities & coverage area" /></label>
+        <label class="mt-8">Service Cities / Branches (comma-separated for auto-routing) <input id="deptAreas" type="text" value="${escapeHtml((editing?.serviceAreas || []).join(", "))}" placeholder="e.g., Lapu-Lapu City, Mactan, Cebu City" /></label>
 
         <div class="mt-12">
           <div class="small" style="font-weight:600;margin-bottom:6px;">Service Categories</div>
@@ -1147,6 +1255,7 @@ export function renderDepartmentsTab(panel, ctx) {
                   Technicians (${(d.technicianIds || []).length}): ${escapeHtml((d.technicianIds || []).map((id) => d.technicianNames?.[id] || id).join(", ") || "None")}
                 </div>
                 <div class="small muted mt-8">Categories: ${escapeHtml((d.serviceCategories || []).join(", ") || "All")}</div>
+                <div class="small muted mt-8">Service Cities / Branches: ${escapeHtml((d.serviceAreas || []).join(", ") || "All / By Category")}</div>
               </div>`
                 )
                 .join("")
@@ -1231,6 +1340,10 @@ export function renderDepartmentsTab(panel, ctx) {
           description: panel.querySelector("#deptDesc").value,
           maxManagers: Number(panel.querySelector("#deptMaxMgr").value || 2),
           serviceCategories: Array.from(mgrUiState.deptCategories),
+          serviceAreas: String(panel.querySelector("#deptAreas")?.value || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
           managerEmails: Array.from(mgrUiState.deptManagers),
           managerNames: mgrNames,
           technicianIds: Array.from(mgrUiState.deptTechs),
@@ -1834,7 +1947,15 @@ export function renderManagerAnalyticsTab(panel, ctx) {
 }
 
 export function renderStaffAlertsTab(panel, ctx) {
-  const alerts = [...ctx.state.notifications].sort((a, b) => toSortMillis(b.createdAt) - toSortMillis(a.createdAt));
+  const scopedAlerts = filterNotificationsForWorkspace(ctx.state.notifications, {
+    workspaceMode: ctx.state.workspaceMode,
+    uid: ctx.state.currentUser?.uid || "",
+    customerJobs: ctx.state.jobs || [],
+    allJobs: ctx.state.allJobs || [],
+    customerOrders: ctx.state.orders || [],
+    allOrders: ctx.state.allOrders || []
+  });
+  const alerts = [...scopedAlerts].sort((a, b) => toSortMillis(b.createdAt) - toSortMillis(a.createdAt));
   const notifPerm = ctx.getNotificationPermission?.() || "unsupported";
   panel.innerHTML = `
     <div class="card">
@@ -1922,27 +2043,46 @@ export function renderStaffAlertsTab(panel, ctx) {
 }
 
 export function renderBranchesTab(panel, ctx) {
+  const isAdmin = ["ADMIN", "CO_ADMIN"].includes(String(ctx.getActorRole() || "").toUpperCase()) || Boolean(ctx.state.roleAuth?.isAdmin);
   const branches = ctx.state.branches || [];
   const editing = mgrUiState.editingBranchId ? branches.find((b) => b.id === mgrUiState.editingBranchId) : null;
+  const activePartnerMgrs = (ctx.state.allManagers || []).filter(
+    (m) => m.status === "ACTIVE" && resolveManagerType(m) === "PISOWIFI_PARTNER"
+  );
 
   panel.innerHTML = `
     <form id="mgrBranchForm" class="card">
       <div class="row-between">
-        <h3>${editing ? `Edit Branch (${escapeHtml(editing.name)})` : "➕ Add Active Service Branch"}</h3>
+        <h3>${editing ? `Edit Branch (${escapeHtml(editing.name)})` : "➕ Add Active Service Branch & Area Coverage"}</h3>
         ${editing ? `<button id="brCancelEditBtn" type="button" class="btn btn-outline btn-sm">Cancel Edit</button>` : ""}
       </div>
-      <p class="small muted">Customers booking repairs or ordering products in areas without an active branch receive a "Coming Soon for your area" alert automatically. Enter comma-separated coverage areas below.</p>
+      <p class="small muted">Admin &amp; Co-Admin only: configure active branches, comma-separated coverage areas, and assigned PisoWiFi Partner Managers for each area.</p>
       <div id="brErrorBanner"></div>
       <div class="form-grid mt-12">
-        <label>Branch Name * <input id="brName" type="text" value="${escapeHtml(editing?.name || "")}" placeholder="WiFast Quezon City Hub" required /></label>
-        <label>City / Coverage Areas (comma-separated) * <input id="brCity" type="text" value="${escapeHtml(Array.isArray(editing?.coverageAreas) && editing.coverageAreas.length ? editing.coverageAreas.join(", ") : editing?.cityArea || "")}" placeholder="Quezon City, Fairview, Novaliches" required /></label>
-        <label>Address <input id="brAddr" type="text" value="${escapeHtml(editing?.address || "")}" placeholder="Commonwealth Ave, QC" /></label>
+        <label>Branch Name * <input id="brName" type="text" value="${escapeHtml(editing?.name || "")}" placeholder="WiFast Lapu-Lapu Hub" required /></label>
+        <label>City / Coverage Areas (comma-separated) * <input id="brCity" type="text" value="${escapeHtml(Array.isArray(editing?.coverageAreas) && editing.coverageAreas.length ? editing.coverageAreas.join(", ") : editing?.cityArea || "")}" placeholder="Lapu-Lapu City, Mactan, Cordova" required /></label>
+        <label>Address <input id="brAddr" type="text" value="${escapeHtml(editing?.address || "")}" placeholder="Basak, Lapu-Lapu City" /></label>
         <label>Contact Phone <input id="brPhone" type="tel" value="${escapeHtml(editing?.contactPhone || "")}" placeholder="09171234567" /></label>
         <label>Latitude <input id="brLat" type="number" step="0.0001" value="${escapeHtml(editing?.latitude ?? 14.676)}" /></label>
         <label>Longitude <input id="brLng" type="number" step="0.0001" value="${escapeHtml(editing?.longitude ?? 121.0437)}" /></label>
         <label class="row-gap mt-8"><input id="brActive" type="checkbox" ${editing ? (editing.active !== false ? "checked" : "") : "checked"} /> Branch Active for Service</label>
       </div>
-      <button id="brSaveBtn" class="btn btn-primary btn-sm mt-12" type="submit">${editing ? "Update Branch" : "Save Branch"}</button>
+      <div class="mt-12">
+        <div class="small" style="font-weight:600;margin-bottom:6px;">Assigned PisoWiFi Partner Managers for this Branch/Area (${mgrUiState.branchPartnerMgrs.size})</div>
+        <div class="chip-row">
+          ${
+            activePartnerMgrs.length === 0
+              ? `<span class="small muted">No active PisoWiFi Partner Managers yet (assign in Managers tab).</span>`
+              : activePartnerMgrs
+                  .map((m) => {
+                    const em = String(m.email || "").toLowerCase();
+                    return `<button type="button" class="chip ${mgrUiState.branchPartnerMgrs.has(em) ? "active" : ""}" data-br-pmgr="${escapeHtml(em)}">${escapeHtml(m.displayName || em)} (${escapeHtml(em)})</button>`;
+                  })
+                  .join("")
+          }
+        </div>
+      </div>
+      <button id="brSaveBtn" class="btn btn-primary btn-sm mt-12" type="submit" ${isAdmin ? "" : "disabled"}>${editing ? "Update Branch" : "Save Branch"}</button>
     </form>
 
     <div class="grid-2 mt-12">
@@ -1964,10 +2104,15 @@ export function renderBranchesTab(panel, ctx) {
                   : ""
               }
               <div class="small muted mt-4">${escapeHtml(b.address || "")} • ${escapeHtml(b.contactPhone || "No phone")}</div>
-              <div class="row-gap mt-12">
-                <button class="btn btn-outline btn-sm" data-br-edit="${escapeHtml(b.id)}" type="button">Edit</button>
-                <button class="btn btn-danger btn-sm" data-br-del="${escapeHtml(b.id)}" type="button">Delete</button>
-              </div>
+              <div class="small muted mt-4">Partner Managers: <strong>${escapeHtml((b.partnerManagerEmails || []).join(", ") || "None")}</strong></div>
+              ${
+                isAdmin
+                  ? `<div class="row-gap mt-12">
+                      <button class="btn btn-outline btn-sm" data-br-edit="${escapeHtml(b.id)}" type="button">Edit</button>
+                      <button class="btn btn-danger btn-sm" data-br-del="${escapeHtml(b.id)}" type="button">Delete</button>
+                    </div>`
+                  : ""
+              }
             </div>`
               )
               .join("")
@@ -1975,8 +2120,18 @@ export function renderBranchesTab(panel, ctx) {
     </div>
   `;
 
+  panel.querySelectorAll("[data-br-pmgr]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const em = String(btn.dataset.brPmgr || "").toLowerCase();
+      if (!em) return;
+      if (mgrUiState.branchPartnerMgrs.has(em)) mgrUiState.branchPartnerMgrs.delete(em);
+      else mgrUiState.branchPartnerMgrs.add(em);
+      btn.classList.toggle("active", mgrUiState.branchPartnerMgrs.has(em));
+    })
+  );
   panel.querySelector("#brCancelEditBtn")?.addEventListener("click", () => {
     mgrUiState.editingBranchId = null;
+    mgrUiState.branchPartnerMgrs = new Set();
     renderBranchesTab(panel, ctx);
   });
   panel.querySelector("#mgrBranchForm")?.addEventListener("submit", async (ev) => {
@@ -1996,6 +2151,7 @@ export function renderBranchesTab(panel, ctx) {
           name: panel.querySelector("#brName").value,
           cityArea: rawAreas[0] || panel.querySelector("#brCity").value,
           coverageAreas: rawAreas,
+          partnerManagerEmails: Array.from(mgrUiState.branchPartnerMgrs),
           address: panel.querySelector("#brAddr").value,
           contactPhone: panel.querySelector("#brPhone").value,
           latitude: Number(panel.querySelector("#brLat").value || 14.5995),
@@ -2006,7 +2162,8 @@ export function renderBranchesTab(panel, ctx) {
         ctx.getActorRole()
       );
       mgrUiState.editingBranchId = null;
-      ctx.showToast("Branch saved!");
+      mgrUiState.branchPartnerMgrs = new Set();
+      ctx.showToast("Branch & area coverage saved!");
     } catch (err) {
       const msg = formatActionableErrorWithNextStep(err);
       if (errHost) {
@@ -2019,7 +2176,9 @@ export function renderBranchesTab(panel, ctx) {
   });
   panel.querySelectorAll("[data-br-edit]").forEach((btn) =>
     btn.addEventListener("click", () => {
+      const target = branches.find((b) => b.id === btn.dataset.brEdit);
       mgrUiState.editingBranchId = btn.dataset.brEdit;
+      mgrUiState.branchPartnerMgrs = new Set((target?.partnerManagerEmails || []).map((e) => String(e).toLowerCase()));
       renderBranchesTab(panel, ctx);
     })
   );
@@ -2038,33 +2197,89 @@ export function renderBranchesTab(panel, ctx) {
 }
 
 export function renderPisoWifiPartnersTab(panel, ctx) {
-  const isAdmin = ctx.getActorRole() === "ADMIN" || Boolean(ctx.state.roleAuth?.isAdmin);
+  const actorRoleUpper = String(ctx.getActorRole() || "").toUpperCase();
+  const isAdmin = actorRoleUpper === "ADMIN" || actorRoleUpper === "CO_ADMIN" || Boolean(ctx.state.roleAuth?.isAdmin);
   const myEmail = String(ctx.state.currentUser?.email || "").trim().toLowerCase();
   const partnerDepts = ctx.state.partnerDepartments || [];
+  const branches = ctx.state.branches || [];
+  const partnerManagers = (ctx.state.allManagers || []).filter(
+    (m) => m.status === "ACTIVE" && resolveManagerType(m) === "PISOWIFI_PARTNER"
+  );
   const allPartners = ctx.state.pisoWifiPartners || [];
   const salesLogs = ctx.state.partnerSalesLogs || [];
   const payouts = ctx.state.partnerPayouts || [];
   const docs = ctx.state.partnerDocuments || [];
+  const collectors = ctx.state.partnerCollectors || [];
+  const collections = ctx.state.partnerCollections || [];
   const users = ctx.state.allUsers || [];
+  const todayIso = new Date().toISOString().slice(0, 10);
 
-  const myManagedDeptIds = new Set(
-    partnerDepts
-      .filter((d) => Array.isArray(d.managerEmails) && d.managerEmails.some((e) => String(e).trim().toLowerCase() === myEmail))
-      .map((d) => d.id)
+  const myManagedDepts = partnerDepts.filter((d) =>
+    Array.isArray(d.managerEmails) && d.managerEmails.some((e) => String(e).trim().toLowerCase() === myEmail)
   );
-  const scopedPartners = allPartners.filter((p) => {
-    if (!isAdmin && myManagedDeptIds.size > 0 && p.departmentId && !myManagedDeptIds.has(p.departmentId)) {
-      return false;
-    }
+  const myAssignedBranches = branches.filter(
+    (b) =>
+      Array.isArray(b.partnerManagerEmails) &&
+      b.partnerManagerEmails.some((e) => String(e).trim().toLowerCase() === myEmail)
+  );
+  const ownerScopedPartners = filterPartnersForPartnerManager({
+    managerEmail: myEmail,
+    isAdmin,
+    partners: allPartners,
+    partnerDepartments: partnerDepts,
+    branches
+  });
+  const scopedPartners = ownerScopedPartners.filter((p) => {
     if (mgrUiState.partnerFilterDeptId !== "ALL" && (p.departmentId || "") !== mgrUiState.partnerFilterDeptId) {
       return false;
     }
     return true;
   });
+  const scopedPartnerIds = new Set(scopedPartners.map((p) => p.id));
 
   const selectedPartner =
     scopedPartners.find((p) => p.id === mgrUiState.selectedPartnerId) || scopedPartners[0] || null;
-  const analytics = buildPartnerRevenueAnalytics(scopedPartners, salesLogs, payouts);
+  const myCollectors = collectors
+    .filter((c) => isAdmin || String(c.managerEmail || "").trim().toLowerCase() === myEmail)
+    .sort((a, b) => (Number(a.slotNumber) || 1) - (Number(b.slotNumber) || 1));
+  const ownCollectorsCount = collectors.filter(
+    (c) => String(c.managerEmail || "").trim().toLowerCase() === myEmail
+  ).length;
+  const usedSlotsByMe = new Set(
+    collectors
+      .filter((c) => String(c.managerEmail || "").trim().toLowerCase() === myEmail)
+      .map((c) => Number(c.slotNumber) || 1)
+  );
+  const nextFreeSlot = !usedSlotsByMe.has(1) ? 1 : !usedSlotsByMe.has(2) ? 2 : 1;
+
+  const scopedSalesLogsAll = salesLogs.filter((l) => scopedPartnerIds.has(l.partnerId));
+  const scopedPayoutsAll = payouts.filter((p) => scopedPartnerIds.has(p.partnerId));
+  const scopedSalesLogs = selectedPartner ? scopedSalesLogsAll.filter((l) => l.partnerId === selectedPartner.id) : scopedSalesLogsAll;
+  const scopedPayouts = selectedPartner ? scopedPayoutsAll.filter((p) => p.partnerId === selectedPartner.id) : scopedPayoutsAll;
+  const scopedCollections = collections
+    .filter((c) => scopedPartnerIds.has(c.partnerId))
+    .sort((a, b) => (Number(b.collectedDateMillis || b.scheduledDateMillis || 0) - Number(a.collectedDateMillis || a.scheduledDateMillis || 0)));
+
+  const tr = (key) => (ctx.t ? ctx.t(key) : translateUi(key, ctx.langPref || ctx.state?.langPref || "en"));
+  const historyResetAt = selectedPartner ? Number(selectedPartner.managerHistoryResetAtMillis || 0) : 0;
+  const unifiedHistory = buildUnifiedPartnerHistory({
+    salesLogs: scopedSalesLogs,
+    payouts: scopedPayouts,
+    collections: selectedPartner
+      ? scopedCollections.filter((c) => c.partnerId === selectedPartner.id)
+      : scopedCollections,
+    resetAtMillis: historyResetAt
+  });
+  const historySummary = summarizePartnerHistory(unifiedHistory);
+  const defaultPayoutCents = Number(selectedPartner?.liabilityBalanceCentavos || 0);
+  const defaultPayoutGrossCents = selectedPartner
+    ? resolvePayoutGrossCentavos(
+        { amountCentavos: defaultPayoutCents, sharePercent: selectedPartner.sharePercent ?? 60 },
+        selectedPartner.sharePercent ?? 60
+      )
+    : 0;
+
+  const analytics = buildPartnerRevenueAnalytics(scopedPartners, scopedSalesLogsAll, scopedPayoutsAll);
   const roi = computeRoiBreakEven({
     machineCostPesos: mgrUiState.roiHardwarePesos,
     monthlyGrossSalesPesos: mgrUiState.roiMonthlyRevPesos,
@@ -2084,8 +2299,9 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
         <div class="stat-value" style="color:#93C5FD;">${escapeHtml(formatCentavos(totalLiability))}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">High-Risk Liability Alerts</div>
-        <div class="stat-value" style="color:${highRiskCount > 0 ? "#FCA5A5" : "#6EE7B7"};">${escapeHtml(highRiskCount)}</div>
+        <div class="stat-label">Assigned Collectors</div>
+        <div class="stat-value" style="color:${ownCollectorsCount >= MAX_COLLECTORS_PER_PARTNER_MANAGER ? "#6EE7B7" : "#FCD34D"};">${escapeHtml(ownCollectorsCount)} / ${MAX_COLLECTORS_PER_PARTNER_MANAGER}</div>
+        <div class="small muted">${highRiskCount > 0 ? `${highRiskCount} high-risk partner alert(s)` : "Dedicated coin collection staff"}</div>
       </div>
     </div>
 
@@ -2112,7 +2328,7 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
               <th style="padding:8px;">Partner ID</th>
               <th style="padding:8px;">Partner / Area</th>
               <th style="padding:8px;">Total Sales</th>
-              <th style="padding:8px;">Share %</th>
+              <th style="padding:8px;">Last Share &amp; Date</th>
               <th style="padding:8px;">Earned Share</th>
               <th style="padding:8px;">Liability Balance</th>
               <th style="padding:8px;">Status</th>
@@ -2132,12 +2348,15 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
                       const partnerDisplayName = p.customerName || p.ownerName || p.partnerCode || "Partner";
                       const earnedShare = Number(p.totalShareCentavos ?? p.totalEarnedShareCentavos ?? 0);
                       const acctStatus = String(p.status || "ACTIVE").toUpperCase();
+                      const lastAmt = Number(p.lastShareAmountCentavos || 0);
+                      const lastPct = Number(p.lastSharePercent ?? p.sharePercent ?? 60);
+                      const lastDate = p.lastShareDateMillis ? formatShortDate(p.lastShareDateMillis) : "Not dated";
                       return `
                     <tr style="border-bottom:1px solid rgba(148,163,184,0.12);">
                       <td style="padding:8px;" class="mono"><strong>${escapeHtml(p.partnerCode)}</strong><div class="small muted">${escapeHtml(tier)} • ${escapeHtml(acctStatus)}</div></td>
-                      <td style="padding:8px;"><strong>${escapeHtml(partnerDisplayName)}</strong><div class="small muted">${escapeHtml(p.cityArea || "")}</div></td>
+                      <td style="padding:8px;"><strong>${escapeHtml(partnerDisplayName)}</strong><div class="small muted">${escapeHtml(p.cityArea || "")}${p.branchName ? ` • 📍 ${escapeHtml(p.branchName)}` : ""}${p.assignedManagerEmail ? ` • Mgr: ${escapeHtml(p.assignedManagerName || p.assignedManagerEmail)}` : ""}</div></td>
                       <td style="padding:8px;">${escapeHtml(formatCentavos(p.totalSalesCentavos || 0))}</td>
-                      <td style="padding:8px;">${escapeHtml(Number(p.sharePercent || 60))}%</td>
+                      <td style="padding:8px;"><strong>${escapeHtml(formatCentavos(lastAmt))}</strong> (${escapeHtml(lastPct)}%)<div class="small muted">${escapeHtml(lastDate)}</div></td>
                       <td style="padding:8px;">${escapeHtml(formatCentavos(earnedShare))}</td>
                       <td style="padding:8px;"><strong>${escapeHtml(formatCentavos(p.liabilityBalanceCentavos || 0))}</strong></td>
                       <td style="padding:8px;">
@@ -2164,18 +2383,22 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
         ? `
       <div class="grid-2 mt-12">
         <form id="ptLogSaleForm" class="card">
-          <h3>💰 Log Sales &amp; Check Risk (${escapeHtml(selectedPartner.partnerCode)})</h3>
+          <h3>💰 Log Sales &amp; Send Partner Share (${escapeHtml(selectedPartner.partnerCode)})</h3>
           <div class="form-grid mt-8">
             <label>Gross Sales (₱) * <input id="ptSalePesos" type="number" step="0.01" min="1" placeholder="2500.00" required /></label>
-            <label>Notes <input id="ptSaleDesc" type="text" value="Weekly PisoWiFi Voucher & Coin Sales" /></label>
+            <label>Bills Deducted (₱) <input id="ptSaleBillsPesos" type="number" step="0.01" min="0" value="0" /></label>
+            <label>Partner Share % <input id="ptSaleSharePct" type="number" min="5" max="95" value="${escapeHtml(selectedPartner.sharePercent ?? 60)}" /></label>
+            <label>Share / Sale Date * <input id="ptSaleDate" type="date" value="${todayIso}" required /></label>
+            <label>Notes <input id="ptSaleDesc" type="text" value="PisoWiFi Coin &amp; Voucher Sales Share" /></label>
           </div>
-          <button id="ptLogSaleBtn" class="btn btn-emerald btn-sm mt-12" type="submit">Record Sales</button>
+          <button id="ptLogSaleBtn" class="btn btn-emerald btn-sm mt-12" type="submit">Record Dated Share</button>
         </form>
 
         <form id="ptPayoutForm" class="card">
-          <h3>💸 Financial Config &amp; Automated Payout (${escapeHtml(selectedPartner.partnerCode)})</h3>
+          <h3>💸 Share Config &amp; Dated Payout (${escapeHtml(selectedPartner.partnerCode)})</h3>
           <div class="form-grid mt-8">
             <label>Share % <input id="ptCfgShare" type="number" min="5" max="95" value="${escapeHtml(selectedPartner.sharePercent ?? 60)}" /></label>
+            <label>Effective / Payout Date * <input id="ptPayoutDate" type="date" value="${todayIso}" required /></label>
             <label>Payment Cycle
               <select id="ptCfgCycle">
                 ${["WEEKLY", "BIWEEKLY", "MONTHLY"].map((c) => `<option value="${c}" ${selectedPartner.paymentCycle === c ? "selected" : ""}>${c}</option>`).join("")}
@@ -2185,15 +2408,191 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
             <label>Payout Milestone (₱) <input id="ptCfgMilestone" type="number" min="100" value="${escapeHtml(Math.round((selectedPartner.autoPayoutMilestoneCentavos || selectedPartner.payoutMilestoneCentavos || 500000) / 100))}" /></label>
             <label>Min Rating Auto-Payout <input id="ptCfgMinRating" type="number" step="0.1" min="1" max="5" value="${escapeHtml(selectedPartner.autoPayoutMinRating ?? selectedPartner.minRatingForAutoPayout ?? 4.2)}" /></label>
             <label>Base Service Fee (₱) <input id="ptCfgBaseFee" type="number" min="0" value="${escapeHtml(Math.round((selectedPartner.baseServiceFeeCentavos || 0) / 100))}" /></label>
+            <label>${escapeHtml(tr("payoutAmountSharedLabel"))} <input id="ptPayoutAmount" type="number" step="0.01" min="0" value="${escapeHtml((defaultPayoutCents / 100).toFixed(2))}" /></label>
+            <label>${escapeHtml(tr("payoutGrossAmountLabel"))} <input id="ptPayoutGrossPesos" type="number" step="0.01" min="0" value="${escapeHtml((defaultPayoutGrossCents / 100).toFixed(2))}" /></label>
           </div>
           <div class="row-gap mt-12">
-            <button id="ptSaveCfgBtn" class="btn btn-primary btn-sm" type="button">Save Financial Config</button>
-            <button id="ptPayNowBtn" class="btn btn-emerald btn-sm" type="submit">Process Payout (${escapeHtml(formatCentavos(selectedPartner.liabilityBalanceCentavos || 0))})</button>
+            <button id="ptSaveCfgBtn" class="btn btn-primary btn-sm" type="button">Save % &amp; Date Config</button>
+            <button id="ptPayNowBtn" class="btn btn-emerald btn-sm" type="submit">${escapeHtml(tr("sendDatedPayoutBtn"))}</button>
           </div>
         </form>
       </div>`
         : ""
     }
+
+    <div class="grid-2 mt-12">
+      <div class="card">
+        <div class="row-between">
+          <h3>🪙 Dedicated Collectors (${escapeHtml(ownCollectorsCount)} / ${MAX_COLLECTORS_PER_PARTNER_MANAGER} Staff)</h3>
+          <span class="pill ${ownCollectorsCount >= MAX_COLLECTORS_PER_PARTNER_MANAGER ? "pill-emerald" : "pill-info"}">Max ${MAX_COLLECTORS_PER_PARTNER_MANAGER} per Partner Manager</span>
+        </div>
+        <p class="small muted mt-4">${isAdmin ? "Hire or manage up to 2 dedicated collectors per Partner Manager." : "Hire up to 2 dedicated collectors. New hires start as PENDING and must be approved by an Admin before they can collect coins."}</p>
+        <div class="mt-8">
+          ${
+            myCollectors.length === 0
+              ? `<p class="small muted">No collectors hired yet. Add Staff Slot 1 and Slot 2 below.</p>`
+              : myCollectors
+                  .map(
+                    (col) => {
+                      const colSt = String(col.status || "PENDING").toUpperCase();
+                      const colPill =
+                        colSt === "ACTIVE"
+                          ? "pill-emerald"
+                          : colSt === "PENDING"
+                          ? "pill-warn"
+                          : "pill-danger";
+                      return `
+                <div class="card-inset mt-8">
+                  <div class="row-between">
+                    <div>
+                      <span class="pill pill-info">Slot ${escapeHtml(col.slotNumber || 1)}</span>
+                      <strong>${escapeHtml(col.displayName)}</strong>
+                      <span class="pill ${colPill}">${escapeHtml(colSt)}</span>
+                    </div>
+                    <div class="row-gap">
+                      ${isAdmin && colSt !== "ACTIVE" ? `<button class="btn btn-emerald btn-sm" type="button" data-col-approve="${escapeHtml(col.id)}">✓ Approve</button>` : ""}
+                      ${isAdmin && colSt === "PENDING" ? `<button class="btn btn-outline btn-sm" type="button" data-col-reject="${escapeHtml(col.id)}">✕ Reject</button>` : ""}
+                      ${
+                        colSt === "ACTIVE"
+                          ? `<button class="btn btn-outline btn-sm" type="button" data-col-toggle="${escapeHtml(col.id)}">Suspend</button>`
+                          : colSt === "REJECTED" || colSt === "SUSPENDED"
+                          ? `<button class="btn btn-outline btn-sm" type="button" data-col-resubmit="${escapeHtml(col.id)}">Resubmit</button>`
+                          : ""
+                      }
+                      <button class="btn btn-danger btn-sm" type="button" data-col-remove="${escapeHtml(col.id)}">Remove</button>
+                    </div>
+                  </div>
+                  <div class="small muted mt-4">${escapeHtml(col.collectorEmail)}${col.phone ? ` • 📞 ${escapeHtml(col.phone)}` : ""}${colSt === "PENDING" ? " • Awaiting Admin approval" : ""}${isAdmin && col.managerEmail ? ` • Mgr: ${escapeHtml(col.managerEmail)}` : ""}</div>
+                </div>`;
+                    }
+                  )
+                  .join("")
+          }
+        </div>
+        <form id="ptCollectorForm" class="form-grid mt-12">
+          <label>Collector Google Email * <input id="ptColEmail" type="email" placeholder="collector1@gmail.com" required /></label>
+          <label>Full Name * <input id="ptColName" type="text" placeholder="Juan Collector" required /></label>
+          <label>Phone <input id="ptColPhone" type="tel" placeholder="0917 000 0000" /></label>
+          <label>Staff Slot (Max 2)
+            <select id="ptColSlot">
+              <option value="1" ${nextFreeSlot === 1 ? "selected" : ""}>Slot 1</option>
+              <option value="2" ${nextFreeSlot === 2 ? "selected" : ""}>Slot 2</option>
+            </select>
+          </label>
+          <button id="ptSaveColBtn" class="btn btn-primary btn-sm" type="submit" ${ownCollectorsCount >= MAX_COLLECTORS_PER_PARTNER_MANAGER && !isAdmin ? "disabled" : ""}>${ownCollectorsCount >= MAX_COLLECTORS_PER_PARTNER_MANAGER && !isAdmin ? "2 / 2 Staff Slots Filled" : isAdmin ? "+ Add & Activate Collector" : "+ Hire Collector (Pending Approval)"}</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h3>📅 Schedule Coin Collection &amp; Collector Reports</h3>
+        <form id="ptScheduleCollectionForm" class="form-grid mt-8">
+          <label>PisoWiFi Partner *
+            <select id="ptSchedPartner" required>
+              ${scopedPartners.length === 0 ? `<option value="">No partners available</option>` : scopedPartners.map((p) => `<option value="${escapeHtml(p.id)}" ${selectedPartner?.id === p.id ? "selected" : ""}>${escapeHtml(p.partnerCode)} — ${escapeHtml(p.customerName || p.ownerName || "Partner")}</option>`).join("")}
+            </select>
+          </label>
+          <label>Assigned Collector *
+            <select id="ptSchedCollector" required>
+              ${myCollectors.filter((c) => c.status === "ACTIVE").length === 0 ? `<option value="">Add an active collector first</option>` : myCollectors.filter((c) => c.status === "ACTIVE").map((c) => `<option value="${escapeHtml(c.id)}">Slot ${escapeHtml(c.slotNumber || 1)} — ${escapeHtml(c.displayName)}</option>`).join("")}
+            </select>
+          </label>
+          <label>Scheduled Date * <input id="ptSchedDate" type="date" value="${todayIso}" required /></label>
+          <label>Schedule Notes <input id="ptSchedNotes" type="text" placeholder="Collect coin box &amp; inspect meter" /></label>
+          <button id="ptSchedBtn" class="btn btn-emerald btn-sm" type="submit" ${scopedPartners.length === 0 || myCollectors.filter((c) => c.status === "ACTIVE").length === 0 ? "disabled" : ""}>Assign Collection Date</button>
+        </form>
+        <div class="mt-12" style="max-height:240px;overflow-y:auto;">
+          ${
+            scopedCollections.length === 0
+              ? `<p class="small muted">No coin collection schedules or reports yet.</p>`
+              : scopedCollections
+                  .slice(0, 12)
+                  .map(
+                    (c) => `
+                <div class="card-inset mt-8 small">
+                  <div class="row-between">
+                    <div>
+                      <strong class="mono">${escapeHtml(c.partnerCode)}</strong> • ${escapeHtml(c.collectorName || c.collectorEmail)}
+                    </div>
+                    <span class="pill ${c.status === "COLLECTED" || c.status === "VERIFIED" ? "pill-emerald" : "pill-warn"}">${escapeHtml(c.status)}</span>
+                  </div>
+                  <div class="muted mt-4">Sched: ${escapeHtml(formatShortDate(c.scheduledDateMillis))}${c.collectedDateMillis ? ` • Collected: ${escapeHtml(formatShortDate(c.collectedDateMillis))}` : ""}</div>
+                  ${
+                    c.status === "COLLECTED" || c.status === "VERIFIED"
+                      ? `<div class="mt-4">Gross: <strong>${escapeHtml(formatCentavos(c.grossSalesCentavos))}</strong> • Bills: ${escapeHtml(formatCentavos(c.billsCentavos))} • Customer Share (${escapeHtml(c.sharePercent)}%): <strong style="color:#6EE7B7;">${escapeHtml(formatCentavos(c.customerShareCentavos))}</strong></div>`
+                      : ""
+                  }
+                </div>`
+                  )
+                  .join("")
+          }
+        </div>
+      </div>
+    </div>
+
+    <div class="card mt-12" id="mgrPartnerHistoryCard">
+      <div class="row-between" style="flex-wrap:wrap;gap:8px;">
+        <div>
+          <h3>📜 ${escapeHtml(tr("partnerHistoryHeading"))} (${escapeHtml(unifiedHistory.length)})</h3>
+          <div class="small muted">${selectedPartner ? `Filtered to ${escapeHtml(selectedPartner.partnerCode)}` : "All scoped partners"}${historyResetAt > 0 ? ` • Last reset: ${escapeHtml(formatShortDate(historyResetAt))}` : ""}</div>
+        </div>
+        <div class="row-gap">
+          <button id="mgrResetPartnerHistoryBtn" class="btn btn-outline btn-sm" type="button">🧹 ${escapeHtml(tr("resetHistoryBtn"))}</button>
+          <button id="mgrResetPartnerAllBtn" class="btn btn-danger btn-sm" type="button">⚠ ${escapeHtml(tr("resetHistoryTotalsBtn"))}</button>
+        </div>
+      </div>
+      <div class="history-summary-strip">
+        <div class="history-summary-box">
+          <span class="small muted">${escapeHtml(tr("totalGrossAmount"))}</span>
+          <strong>${escapeHtml(formatCentavos(historySummary.totalGrossCentavos))}</strong>
+        </div>
+        <div class="history-summary-box">
+          <span class="small muted">${escapeHtml(tr("totalAmountShared"))}</span>
+          <strong style="color:#6EE7B7;">${escapeHtml(formatCentavos(historySummary.totalSharedCentavos))}</strong>
+        </div>
+        <div class="history-summary-box">
+          <span class="small muted">${escapeHtml(tr("totalBillsDeducted"))}</span>
+          <strong>${escapeHtml(formatCentavos(historySummary.totalBillsCentavos))}</strong>
+        </div>
+      </div>
+      <div style="overflow-x:auto;" class="mt-8">
+        <table style="width:100%;border-collapse:collapse;font-size:0.83rem;">
+          <thead>
+            <tr style="border-bottom:1px solid var(--border);text-align:left;color:#94A3B8;">
+              <th style="padding:8px;">${escapeHtml(tr("colDate"))}</th>
+              <th style="padding:8px;">${escapeHtml(tr("colType"))}</th>
+              <th style="padding:8px;">${escapeHtml(tr("colPartner"))}</th>
+              <th style="padding:8px;">${escapeHtml(tr("colGrossAmount"))}</th>
+              <th style="padding:8px;">${escapeHtml(tr("colBills"))}</th>
+              <th style="padding:8px;">${escapeHtml(tr("colSharePct"))}</th>
+              <th style="padding:8px;">${escapeHtml(tr("colAmountShared"))}</th>
+              <th style="padding:8px;">${escapeHtml(tr("colByNotes"))}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              unifiedHistory.length === 0
+                ? `<tr><td colspan="8" class="muted" style="padding:12px;">${escapeHtml(tr("noPartnerHistoryMsg"))}</td></tr>`
+                : unifiedHistory
+                    .slice(0, 30)
+                    .map(
+                      (h) => `
+                  <tr style="border-bottom:1px solid rgba(148,163,184,0.12);">
+                    <td style="padding:8px;">${escapeHtml(formatShortDate(h.dateMillis))}</td>
+                    <td style="padding:8px;"><span class="pill ${h.type === "PAYOUT" ? "pill-emerald" : h.type === "COLLECTION" ? "pill-info" : "pill-neutral"}">${escapeHtml(h.typeLabel)}</span></td>
+                    <td style="padding:8px;" class="mono">${escapeHtml(h.partnerCode || "—")}</td>
+                    <td style="padding:8px;"><strong>${h.grossCentavos > 0 ? escapeHtml(formatCentavos(h.grossCentavos)) : "₱0.00"}</strong></td>
+                    <td style="padding:8px;">${h.billsCentavos > 0 ? escapeHtml(formatCentavos(h.billsCentavos)) : "₱0.00"}</td>
+                    <td style="padding:8px;">${h.sharePercent > 0 ? `${escapeHtml(h.sharePercent)}%` : "—"}</td>
+                    <td style="padding:8px;"><strong style="color:#6EE7B7;">${h.shareAmountCentavos > 0 ? escapeHtml(formatCentavos(h.shareAmountCentavos)) : "₱0.00"}</strong></td>
+                    <td style="padding:8px;" class="small muted">${escapeHtml(h.actorName)}${h.notes ? ` — ${escapeHtml(h.notes)}` : ""}</td>
+                  </tr>`
+                    )
+                    .join("")
+            }
+          </tbody>
+        </table>
+      </div>
+    </div>
 
     <div class="grid-2 mt-12">
       <form id="ptCreatePartnerForm" class="card">
@@ -2207,25 +2606,46 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
             </select>
           </label>
           <label>City / Area * <input id="ptCity" type="text" placeholder="Quezon City" required /></label>
-          <label>Department
-            <select id="ptNewDept">
-              <option value="">Unassigned</option>
-              ${partnerDepts.map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`).join("")}
-            </select>
-          </label>
+          ${
+            isAdmin
+              ? `<label>Department
+                  <select id="ptNewDept">
+                    <option value="">Auto-Match by Area</option>
+                    ${partnerDepts.map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`).join("")}
+                  </select>
+                </label>`
+              : ""
+          }
           <label>Share % <input id="ptShare" type="number" min="5" max="95" value="60" /></label>
         </div>
         <button id="ptCreateBtn" class="btn btn-primary btn-sm mt-12" type="submit">Activate PisoWiFi Partner</button>
       </form>
 
-      <form id="ptDeptForm" class="card">
-        <h3>🏢 Partner Departments (Manager Scoping)</h3>
-        <div class="form-grid mt-8">
-          <label>Department Name * <input id="ptDeptName" type="text" placeholder="NCR North Partners" required /></label>
-          <label>Manager Emails (comma-separated) <input id="ptDeptMgrs" type="text" placeholder="mgr1@wifast.ph, mgr2@wifast.ph" /></label>
-        </div>
-        <button id="ptSaveDeptBtn" class="btn btn-outline btn-sm mt-12" type="submit">Save Partner Department</button>
-      </form>
+      ${
+        isAdmin
+          ? `<form id="ptDeptForm" class="card">
+              <h3>🏢 Partner Departments &amp; Area Coverage (Admin Only)</h3>
+              <div class="form-grid mt-8">
+                <label>Department Name * <input id="ptDeptName" type="text" placeholder="NCR North Partners" required /></label>
+                <label>Manager Emails (comma-separated) <input id="ptDeptMgrs" type="text" placeholder="mgr1@wifast.ph, mgr2@wifast.ph" /></label>
+              </div>
+              <button id="ptSaveDeptBtn" class="btn btn-outline btn-sm mt-12" type="submit">Save Partner Department</button>
+            </form>`
+          : `<div class="card">
+              <h3>📍 Assigned Area Coverage &amp; Branches</h3>
+              <p class="small muted mt-4">Departments and area coverage are configured by Primary Admin / Co-Admin. Partners in these branches/areas belong to your roster automatically.</p>
+              <div class="mt-8 small">
+                ${
+                  myAssignedBranches.length === 0 && myManagedDepts.length === 0
+                    ? `<div class="muted">No branches or partner departments linked to ${escapeHtml(myEmail)} yet. Contact Admin to assign area coverage or segregate partners.</div>`
+                    : `
+                      ${myAssignedBranches.map((b) => `<div class="card-inset mt-4"><strong>📍 ${escapeHtml(b.name)}</strong><div class="muted">${escapeHtml((b.coverageAreas || [b.cityArea]).filter(Boolean).join(", "))}</div></div>`).join("")}
+                      ${myManagedDepts.map((d) => `<div class="card-inset mt-4"><strong>🏢 ${escapeHtml(d.name)}</strong><div class="muted">${escapeHtml((d.coverageAreas || []).join(", ") || d.branchName || "All assigned")}</div></div>`).join("")}
+                    `
+                }
+              </div>
+            </div>`
+      }
     </div>
 
     <div class="grid-2 mt-12">
@@ -2255,10 +2675,19 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
         <div class="mt-8 small">
           ${docs.slice(0, 5).map((d) => `<div class="row-between mt-4"><span>📄 ${escapeHtml(d.title)} (${escapeHtml(d.partnerCode || "General")})</span><span class="muted">${escapeHtml(d.docType)}</span></div>`).join("") || `<div class="muted">No partner documents logged yet.</div>`}
         </div>
-        <h3 class="mt-12">📜 Payout History (${payouts.length})</h3>
-        <div class="small mt-4">
-          ${payouts.slice(0, 6).map((po) => `<div class="row-between mt-4"><span class="mono">${escapeHtml(po.partnerCode)} · ${escapeHtml(po.referenceNumber)}</span><strong>${escapeHtml(formatCentavos(po.amountCentavos))}</strong></div>`).join("") || `<div class="muted">No partner payouts recorded yet.</div>`}
-        </div>
+      </div>
+    </div>
+
+    <div class="card mt-12" id="partnerMgrFaqCard">
+      <h3>❓ PisoWiFi Partner Manager Workflow Guide &amp; FAQ</h3>
+      <div class="mt-8">
+        ${PARTNER_MANAGER_WORKFLOW_FAQS.map(
+          (item) => `
+          <details class="faq-details">
+            <summary>${escapeHtml(item.q)}</summary>
+            <p class="small muted mt-8">${escapeHtml(item.a)}</p>
+          </details>`
+        ).join("")}
       </div>
     </div>
   `;
@@ -2303,6 +2732,13 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
             partnerCode: p.partnerCode || "",
             cityArea: p.cityArea || "Metro Manila",
             departmentId: p.departmentId || "",
+            branchId: p.branchId || "",
+            branchName: p.branchName || "",
+            assignedManagerEmail: p.assignedManagerEmail || (!isAdmin ? myEmail : ""),
+            assignedManagerName: p.assignedManagerName || (!isAdmin ? ctx.getActorName() : ""),
+            partnerDepartments: partnerDepts,
+            branches,
+            partnerManagers,
             sharePercent: Number(p.sharePercent || 60)
           },
           ctx.getActorName(),
@@ -2320,13 +2756,19 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
     const owner = users.find((u) => (u.uid || u.id) === selUid);
     if (!owner) return;
     try {
+      const cityVal = panel.querySelector("#ptCity").value;
       const code = await grantOrCreatePisoWifiPartner(
         {
           ownerUid: owner.uid || owner.id,
           ownerEmail: owner.email || "",
           ownerName: owner.displayName || owner.email || "Partner",
-          cityArea: panel.querySelector("#ptCity").value,
-          departmentId: panel.querySelector("#ptNewDept").value,
+          cityArea: cityVal,
+          departmentId: isAdmin ? panel.querySelector("#ptNewDept")?.value || "" : "",
+          assignedManagerEmail: !isAdmin ? myEmail : "",
+          assignedManagerName: !isAdmin ? ctx.getActorName() : "",
+          partnerDepartments: partnerDepts,
+          branches,
+          partnerManagers,
           sharePercent: Number(panel.querySelector("#ptShare").value || 60)
         },
         ctx.getActorName(),
@@ -2358,14 +2800,23 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
     if (!selectedPartner) return;
     try {
       const cents = parsePesosToCentavos(panel.querySelector("#ptSalePesos").value);
+      const billsCents = parsePesosToCentavos(panel.querySelector("#ptSaleBillsPesos")?.value || "0");
+      const sharePct = Number(panel.querySelector("#ptSaleSharePct")?.value || selectedPartner.sharePercent || 60);
+      const logDateMs = parseDateInputToMillis(panel.querySelector("#ptSaleDate")?.value);
       const res = await recordPartnerSaleAndCheckRisk(
         selectedPartner,
-        { amountCentavos: cents, description: panel.querySelector("#ptSaleDesc").value },
+        {
+          amountCentavos: cents,
+          billsCentavos: Math.max(0, billsCents),
+          sharePercent: sharePct,
+          description: panel.querySelector("#ptSaleDesc").value,
+          logDateMillis: logDateMs
+        },
         ctx.getActorName(),
         ctx.getActorRole()
       );
       ctx.showToast(
-        res.highRisk ? "Sales logged — ⚠ High-Risk Threshold Exceeded!" : "Partner sales logged & share updated!",
+        res.highRisk ? "Dated sales logged — ⚠ High-Risk Threshold Exceeded!" : "Dated sales & customer share recorded!",
         res.highRisk
       );
     } catch (err) {
@@ -2375,6 +2826,7 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
   panel.querySelector("#ptSaveCfgBtn")?.addEventListener("click", async () => {
     if (!selectedPartner) return;
     try {
+      const effDateMs = parseDateInputToMillis(panel.querySelector("#ptPayoutDate")?.value);
       await updatePartnerFinancialConfig(
         selectedPartner,
         {
@@ -2383,33 +2835,233 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
           highRiskThresholdCentavos: Math.round(Number(panel.querySelector("#ptCfgRisk").value || 10000) * 100),
           payoutMilestoneCentavos: Math.round(Number(panel.querySelector("#ptCfgMilestone").value || 5000) * 100),
           minRatingForAutoPayout: Number(panel.querySelector("#ptCfgMinRating").value || 4.2),
-          baseServiceFeeCentavos: Math.round(Number(panel.querySelector("#ptCfgBaseFee").value || 0) * 100)
+          baseServiceFeeCentavos: Math.round(Number(panel.querySelector("#ptCfgBaseFee").value || 0) * 100),
+          effectiveDateMillis: effDateMs
         },
         ctx.getActorName(),
         ctx.getActorRole()
       );
-      ctx.showToast("Partner financial configuration saved.");
+      ctx.showToast("Partner percentage share & effective date saved.");
     } catch (err) {
       ctx.showToast(formatActionableErrorWithNextStep(err), true);
     }
   });
+  const payoutGrossEl = panel.querySelector("#ptPayoutGrossPesos");
+  const payoutAmtEl = panel.querySelector("#ptPayoutAmount");
+  const cfgShareEl = panel.querySelector("#ptCfgShare");
+  if (payoutGrossEl) {
+    payoutGrossEl.addEventListener("input", () => {
+      payoutGrossEl.dataset.manual = "1";
+    });
+    const syncDerivedPayoutGross = () => {
+      if (payoutGrossEl.dataset.manual === "1") return;
+      const amtCents = parsePesosToCentavos(payoutAmtEl?.value || "0");
+      const pct = Number(cfgShareEl?.value || selectedPartner?.sharePercent || 60);
+      const derived = resolvePayoutGrossCentavos({ amountCentavos: amtCents, sharePercent: pct }, pct);
+      payoutGrossEl.value = (derived / 100).toFixed(2);
+    };
+    payoutAmtEl?.addEventListener("input", syncDerivedPayoutGross);
+    cfgShareEl?.addEventListener("input", syncDerivedPayoutGross);
+  }
   panel.querySelector("#ptPayoutForm")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (!selectedPartner) return;
-    const amt = Number(selectedPartner.liabilityBalanceCentavos || 0);
+    const overrideCents = parsePesosToCentavos(panel.querySelector("#ptPayoutAmount")?.value || "0");
+    const amt = overrideCents > 0 ? overrideCents : Number(selectedPartner.liabilityBalanceCentavos || 0);
     if (amt <= 0) {
-      ctx.showToast("No liability balance to pay out yet.", true);
+      ctx.showToast("Enter a positive payout amount or accrue liability balance first.", true);
       return;
     }
     try {
+      const paidDateMs = parseDateInputToMillis(panel.querySelector("#ptPayoutDate")?.value);
+      const sharePct = Number(panel.querySelector("#ptCfgShare")?.value || selectedPartner.sharePercent || 60);
+      const explicitGrossCents = parsePesosToCentavos(panel.querySelector("#ptPayoutGrossPesos")?.value || "0");
+      const grossSalesCentavos =
+        explicitGrossCents > 0
+          ? explicitGrossCents
+          : resolvePayoutGrossCentavos({ amountCentavos: amt, sharePercent: sharePct }, sharePct);
       const autoEval = shouldTriggerAutoPayout(selectedPartner);
       await processPartnerPayout(
         selectedPartner,
-        { amountCentavos: amt, triggerType: autoEval?.trigger ? "AUTO_MILESTONE" : "MANUAL" },
+        {
+          amountCentavos: amt,
+          grossSalesCentavos,
+          triggerType: autoEval?.trigger ? "AUTO_MILESTONE" : "MANUAL",
+          paidDateMillis: paidDateMs
+        },
         ctx.getActorName(),
         ctx.getActorRole()
       );
-      ctx.showToast(`Processed payout for ${selectedPartner.partnerCode}!`);
+      ctx.showToast(`Processed dated payout for ${selectedPartner.partnerCode}!`);
+    } catch (err) {
+      ctx.showToast(formatActionableErrorWithNextStep(err), true);
+    }
+  });
+  panel.querySelector("#ptCollectorForm")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      await savePartnerCollector(
+        {
+          collectorEmail: panel.querySelector("#ptColEmail").value,
+          displayName: panel.querySelector("#ptColName").value,
+          phone: panel.querySelector("#ptColPhone").value,
+          slotNumber: Number(panel.querySelector("#ptColSlot").value || 1),
+          status: isAdmin ? "ACTIVE" : "PENDING"
+        },
+        myEmail,
+        ctx.getActorName(),
+        ctx.getActorRole()
+      );
+      ctx.showToast(isAdmin ? "Dedicated collector created & activated!" : "Collector hire submitted for Admin approval!");
+      ev.target.reset();
+    } catch (err) {
+      ctx.showToast(formatActionableErrorWithNextStep(err), true);
+    }
+  });
+  panel.querySelectorAll("[data-col-approve]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const col = myCollectors.find((c) => c.id === btn.dataset.colApprove);
+      if (!col) return;
+      try {
+        await adminApprovePartnerCollector(col, "ACTIVE", ctx.getActorName(), ctx.getActorRole());
+        ctx.showToast(`Approved collector ${col.displayName}!`);
+      } catch (err) {
+        ctx.showToast(formatActionableErrorWithNextStep(err), true);
+      }
+    })
+  );
+  panel.querySelectorAll("[data-col-reject]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const col = myCollectors.find((c) => c.id === btn.dataset.colReject);
+      if (!col) return;
+      try {
+        await adminApprovePartnerCollector(col, "REJECTED", ctx.getActorName(), ctx.getActorRole());
+        ctx.showToast(`Rejected collector ${col.displayName}.`);
+      } catch (err) {
+        ctx.showToast(formatActionableErrorWithNextStep(err), true);
+      }
+    })
+  );
+  panel.querySelectorAll("[data-col-toggle]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const col = myCollectors.find((c) => c.id === btn.dataset.colToggle);
+      if (!col) return;
+      try {
+        await savePartnerCollector(
+          {
+            collectorEmail: col.collectorEmail,
+            displayName: col.displayName,
+            phone: col.phone || "",
+            slotNumber: col.slotNumber || 1,
+            status: col.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE"
+          },
+          col.managerEmail || myEmail,
+          ctx.getActorName(),
+          ctx.getActorRole()
+        );
+        ctx.showToast(`Collector ${col.displayName} suspended.`);
+      } catch (err) {
+        ctx.showToast(formatActionableErrorWithNextStep(err), true);
+      }
+    })
+  );
+  panel.querySelectorAll("[data-col-resubmit]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const col = myCollectors.find((c) => c.id === btn.dataset.colResubmit);
+      if (!col) return;
+      try {
+        await savePartnerCollector(
+          {
+            collectorEmail: col.collectorEmail,
+            displayName: col.displayName,
+            phone: col.phone || "",
+            slotNumber: col.slotNumber || 1,
+            status: "PENDING"
+          },
+          col.managerEmail || myEmail,
+          ctx.getActorName(),
+          ctx.getActorRole()
+        );
+        ctx.showToast(`Re-submitted ${col.displayName} for Admin approval!`);
+      } catch (err) {
+        ctx.showToast(formatActionableErrorWithNextStep(err), true);
+      }
+    })
+  );
+  panel.querySelectorAll("[data-col-remove]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      const col = myCollectors.find((c) => c.id === btn.dataset.colRemove);
+      if (!col) return;
+      if (!window.confirm(`Remove dedicated collector ${col.displayName}?`)) return;
+      try {
+        await deletePartnerCollector(col, ctx.getActorName(), ctx.getActorRole());
+        ctx.showToast("Collector removed from slot.");
+      } catch (err) {
+        ctx.showToast(formatActionableErrorWithNextStep(err), true);
+      }
+    })
+  );
+  panel.querySelector("#ptScheduleCollectionForm")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const partnerObj = scopedPartners.find((p) => p.id === panel.querySelector("#ptSchedPartner").value);
+    const collectorObj = myCollectors.find((c) => c.id === panel.querySelector("#ptSchedCollector").value);
+    const schedMs = parseDateInputToMillis(panel.querySelector("#ptSchedDate").value);
+    if (!partnerObj || !collectorObj) return;
+    try {
+      await schedulePartnerCollection(
+        {
+          partner: partnerObj,
+          collector: collectorObj,
+          scheduledDateMillis: schedMs,
+          notes: panel.querySelector("#ptSchedNotes").value
+        },
+        myEmail,
+        ctx.getActorName(),
+        ctx.getActorRole()
+      );
+      ctx.showToast(`Collection scheduled for ${partnerObj.partnerCode} on ${formatShortDate(schedMs)}!`);
+    } catch (err) {
+      ctx.showToast(formatActionableErrorWithNextStep(err), true);
+    }
+  });
+  panel.querySelector("#mgrResetPartnerHistoryBtn")?.addEventListener("click", async () => {
+    const label = selectedPartner ? selectedPartner.partnerCode : `${scopedPartners.length} scoped partner(s)`;
+    if (!window.confirm(`Reset partner history entries for ${label}? Counters will be preserved.`)) return;
+    try {
+      await resetManagerPartnerHistory(
+        {
+          partner: selectedPartner,
+          scopedPartners,
+          salesLogs,
+          payouts,
+          collections,
+          resetCounters: false
+        },
+        ctx.getActorName(),
+        ctx.getActorRole()
+      );
+      ctx.showToast(`Partner history reset for ${label}.`);
+    } catch (err) {
+      ctx.showToast(formatActionableErrorWithNextStep(err), true);
+    }
+  });
+  panel.querySelector("#mgrResetPartnerAllBtn")?.addEventListener("click", async () => {
+    const label = selectedPartner ? selectedPartner.partnerCode : `${scopedPartners.length} scoped partner(s)`;
+    if (!window.confirm(`Reset history AND zero out sales/share/liability totals for ${label}? This cannot be undone.`)) return;
+    try {
+      await resetManagerPartnerHistory(
+        {
+          partner: selectedPartner,
+          scopedPartners,
+          salesLogs,
+          payouts,
+          collections,
+          resetCounters: true
+        },
+        ctx.getActorName(),
+        ctx.getActorRole()
+      );
+      ctx.showToast(`History & ledger totals reset for ${label}.`);
     } catch (err) {
       ctx.showToast(formatActionableErrorWithNextStep(err), true);
     }
@@ -2451,6 +3103,233 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
   );
 }
 
+export function renderPartnerCollectorTab(panel, tabId, ctx) {
+  if (tabId === "col-alerts") {
+    renderStaffAlertsTab(panel, ctx);
+    return;
+  }
+  const isAdmin = Boolean(ctx.state.roleAuth?.isAdmin);
+  const myEmail = String(ctx.state.currentUser?.email || "").trim().toLowerCase();
+  const myColRecord = ctx.state.roleAuth?.myCollectorRecord || null;
+  const partners = ctx.state.pisoWifiPartners || [];
+  const allCollections = ctx.state.partnerCollections || [];
+  const myCollections = allCollections
+    .filter((c) => isAdmin || String(c.collectorEmail || "").trim().toLowerCase() === myEmail || (myColRecord?.managerEmail && String(c.managerEmail || "").trim().toLowerCase() === String(myColRecord.managerEmail).trim().toLowerCase()))
+    .sort((a, b) => (Number(a.scheduledDateMillis || 0) - Number(b.scheduledDateMillis || 0)));
+
+  const scheduledQueue = myCollections.filter((c) => c.status === "SCHEDULED");
+  const historyRows = [...myCollections.filter((c) => c.status !== "SCHEDULED")].sort(
+    (a, b) => (Number(b.collectedDateMillis || b.scheduledDateMillis || 0) - Number(a.collectedDateMillis || a.scheduledDateMillis || 0))
+  );
+
+  const selectedSchedule =
+    scheduledQueue.find((c) => c.id === mgrUiState.activeScheduleIdForReport) || null;
+  const selectedPartner =
+    (selectedSchedule ? partners.find((p) => p.id === selectedSchedule.partnerId) : null) ||
+    partners.find((p) => p.id === mgrUiState.selectedCollectionPartnerId) ||
+    partners[0] ||
+    null;
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const schedIso = selectedSchedule?.scheduledDateMillis
+    ? new Date(Number(selectedSchedule.scheduledDateMillis)).toISOString().slice(0, 10)
+    : todayIso;
+  const previewSharePct = Number(selectedSchedule?.sharePercent ?? selectedPartner?.sharePercent ?? 60);
+
+  const trCol = (key) => (ctx.t ? ctx.t(key) : translateUi(key, ctx.langPref || ctx.state?.langPref || "en"));
+  const collectorHistorySummary = summarizePartnerHistory(
+    historyRows.map((c) => ({
+      grossCentavos: c.grossSalesCentavos,
+      shareAmountCentavos: c.customerShareCentavos,
+      billsCentavos: c.billsCentavos
+    }))
+  );
+
+  panel.innerHTML = `
+    <div class="grid-3">
+      <div class="stat-card">
+        <div class="stat-label">Scheduled Collections</div>
+        <div class="stat-value">${escapeHtml(scheduledQueue.length)}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Completed Reports</div>
+        <div class="stat-value" style="color:#6EE7B7;">${escapeHtml(historyRows.length)}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Assigned Partner Manager</div>
+        <div class="small mt-8"><strong>${escapeHtml(myColRecord?.managerName || myColRecord?.managerEmail || "Partner Operations")}</strong></div>
+      </div>
+    </div>
+
+    <div class="grid-2 mt-12">
+      <div class="card">
+        <h3>📅 Assigned Collection Schedule (${scheduledQueue.length})</h3>
+        <div class="mt-8">
+          ${
+            scheduledQueue.length === 0
+              ? `<p class="small muted">No pending scheduled collections. You can also log an ad-hoc coin collection in the report form.</p>`
+              : scheduledQueue
+                  .map(
+                    (c) => `
+                  <div class="card-inset mt-8">
+                    <div class="row-between">
+                      <div>
+                        <strong class="mono">${escapeHtml(c.partnerCode)}</strong> — ${escapeHtml(c.partnerName)}
+                        <div class="small muted">📍 ${escapeHtml(c.cityArea || "Site")} • Scheduled: <strong>${escapeHtml(formatShortDate(c.scheduledDateMillis))}</strong></div>
+                      </div>
+                      <button class="btn btn-emerald btn-sm" type="button" data-col-pick-sched="${escapeHtml(c.id)}">Collect &amp; Report</button>
+                    </div>
+                    ${c.notes ? `<div class="small muted mt-4">${escapeHtml(c.notes)}</div>` : ""}
+                  </div>`
+                  )
+                  .join("")
+          }
+        </div>
+      </div>
+
+      <form id="collectorReportForm" class="card">
+        <h3>🪙 Collect Coins &amp; Report to Manager</h3>
+        <div class="form-grid mt-8">
+          <label>PisoWiFi Partner *
+            <select id="colPartnerSelect" required>
+              ${partners.length === 0 ? `<option value="">No partners available</option>` : partners.map((p) => `<option value="${escapeHtml(p.id)}" ${selectedPartner?.id === p.id ? "selected" : ""}>${escapeHtml(p.partnerCode)} — ${escapeHtml(p.customerName || p.ownerName || "Partner")} (${escapeHtml(p.sharePercent || 60)}%)</option>`).join("")}
+            </select>
+          </label>
+          <label>Scheduled Date * <input id="colSchedDate" type="date" value="${schedIso}" required /></label>
+          <label>Date Collected * <input id="colCollectedDate" type="date" value="${todayIso}" required /></label>
+          <label>Partner Share % <input id="colSharePct" type="number" min="5" max="95" value="${escapeHtml(previewSharePct)}" /></label>
+          <label>Gross Sales / Coins Collected (₱) * <input id="colGrossPesos" type="number" step="0.01" min="1" placeholder="3200.00" required /></label>
+          <label>Bills Deducted (₱) <input id="colBillsPesos" type="number" step="0.01" min="0" value="0" /></label>
+        </div>
+        <label class="mt-8">Notes / Machine Serial <input id="colNotes" type="text" placeholder="Collected from PisoWiFi coin box + verified bills" value="${escapeHtml(selectedSchedule?.notes || "")}" /></label>
+        <div id="colLiveCalcBox" class="card-inset mt-8 small">
+          Enter Gross Sales &amp; Bills to preview Net Revenue &amp; Customer Partner Share (${escapeHtml(previewSharePct)}%).
+        </div>
+        <button id="colSubmitReportBtn" class="btn btn-emerald mt-12" type="submit" ${partners.length === 0 ? "disabled" : ""}>Submit Collection Report to Manager</button>
+      </form>
+    </div>
+
+    <div class="card mt-12" id="collectorHistoryCard">
+      <h3>📜 ${escapeHtml(trCol("collectorHistoryHeading"))} (${historyRows.length})</h3>
+      <div class="history-summary-strip">
+        <div class="history-summary-box">
+          <span class="small muted">${escapeHtml(trCol("totalGrossAmount"))}</span>
+          <strong>${escapeHtml(formatCentavos(collectorHistorySummary.totalGrossCentavos))}</strong>
+        </div>
+        <div class="history-summary-box">
+          <span class="small muted">${escapeHtml(trCol("totalAmountShared"))}</span>
+          <strong style="color:#6EE7B7;">${escapeHtml(formatCentavos(collectorHistorySummary.totalSharedCentavos))}</strong>
+        </div>
+        <div class="history-summary-box">
+          <span class="small muted">${escapeHtml(trCol("totalBillsDeducted"))}</span>
+          <strong>${escapeHtml(formatCentavos(collectorHistorySummary.totalBillsCentavos))}</strong>
+        </div>
+      </div>
+      <div style="overflow-x:auto;" class="mt-8">
+        <table style="width:100%;border-collapse:collapse;font-size:0.84rem;">
+          <thead>
+            <tr style="border-bottom:1px solid var(--border);text-align:left;color:#94A3B8;">
+              <th style="padding:8px;">${escapeHtml(trCol("colScheduledDate"))}</th>
+              <th style="padding:8px;">${escapeHtml(trCol("colCollectedDate"))}</th>
+              <th style="padding:8px;">${escapeHtml(trCol("colPartner"))}</th>
+              <th style="padding:8px;">${escapeHtml(trCol("colGrossAmount"))}</th>
+              <th style="padding:8px;">${escapeHtml(trCol("colBills"))}</th>
+              <th style="padding:8px;">${escapeHtml(trCol("colSharePct"))}</th>
+              <th style="padding:8px;">${escapeHtml(trCol("colAmountShared"))}</th>
+              <th style="padding:8px;">Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              historyRows.length === 0
+                ? `<tr><td colspan="8" class="muted" style="padding:12px;">No collection reports submitted yet.</td></tr>`
+                : historyRows
+                    .slice(0, 25)
+                    .map(
+                      (c) => `
+                  <tr style="border-bottom:1px solid rgba(148,163,184,0.12);">
+                    <td style="padding:8px;">${escapeHtml(formatShortDate(c.scheduledDateMillis))}</td>
+                    <td style="padding:8px;">${escapeHtml(formatShortDate(c.collectedDateMillis))}</td>
+                    <td style="padding:8px;" class="mono"><strong>${escapeHtml(c.partnerCode)}</strong></td>
+                    <td style="padding:8px;"><strong>${escapeHtml(formatCentavos(c.grossSalesCentavos))}</strong></td>
+                    <td style="padding:8px;">${escapeHtml(formatCentavos(c.billsCentavos))}</td>
+                    <td style="padding:8px;">${escapeHtml(c.sharePercent)}%</td>
+                    <td style="padding:8px;"><strong style="color:#6EE7B7;">${escapeHtml(formatCentavos(c.customerShareCentavos))}</strong></td>
+                    <td style="padding:8px;" class="small muted">${escapeHtml(c.notes || "—")}</td>
+                  </tr>`
+                    )
+                    .join("")
+            }
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  const updateCalcPreview = () => {
+    const grossCents = Math.max(0, parsePesosToCentavos(panel.querySelector("#colGrossPesos")?.value || "0"));
+    const billsCents = Math.max(0, parsePesosToCentavos(panel.querySelector("#colBillsPesos")?.value || "0"));
+    const pct = Number(panel.querySelector("#colSharePct")?.value || previewSharePct);
+    const calc = computeCollectionBreakdown({
+      grossSalesCentavos: grossCents,
+      billsCentavos: billsCents,
+      sharePercent: pct
+    });
+    const box = panel.querySelector("#colLiveCalcBox");
+    if (box) {
+      box.innerHTML = `Net After Bills: <strong>${escapeHtml(formatCentavos(calc.netCollectibleCentavos))}</strong> • Customer Partner Share (${escapeHtml(calc.sharePercent)}%): <strong style="color:#6EE7B7;">${escapeHtml(formatCentavos(calc.customerShareCentavos))}</strong> • WiFast Share: <strong>${escapeHtml(formatCentavos(calc.companyShareCentavos))}</strong>`;
+    }
+  };
+  ["#colGrossPesos", "#colBillsPesos", "#colSharePct"].forEach((sel) =>
+    panel.querySelector(sel)?.addEventListener("input", updateCalcPreview)
+  );
+  panel.querySelector("#colPartnerSelect")?.addEventListener("change", (ev) => {
+    mgrUiState.selectedCollectionPartnerId = ev.target.value;
+    mgrUiState.activeScheduleIdForReport = "";
+    renderPartnerCollectorTab(panel, tabId, ctx);
+  });
+  panel.querySelectorAll("[data-col-pick-sched]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      mgrUiState.activeScheduleIdForReport = btn.dataset.colPickSched;
+      renderPartnerCollectorTab(panel, tabId, ctx);
+    })
+  );
+  panel.querySelector("#collectorReportForm")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const pObj = partners.find((p) => p.id === panel.querySelector("#colPartnerSelect").value);
+    if (!pObj) return;
+    const btn = panel.querySelector("#colSubmitReportBtn");
+    btn.disabled = true;
+    try {
+      const grossCents = parsePesosToCentavos(panel.querySelector("#colGrossPesos").value);
+      const billsCents = Math.max(0, parsePesosToCentavos(panel.querySelector("#colBillsPesos").value || "0"));
+      const sharePct = Number(panel.querySelector("#colSharePct").value || pObj.sharePercent || 60);
+      const schedMs = parseDateInputToMillis(panel.querySelector("#colSchedDate").value);
+      const collectedMs = parseDateInputToMillis(panel.querySelector("#colCollectedDate").value);
+      await submitCollectorCollectionReport(
+        {
+          partner: pObj,
+          collectionDoc: selectedSchedule,
+          scheduledDateMillis: schedMs,
+          collectedDateMillis: collectedMs,
+          grossSalesCentavos: grossCents,
+          billsCentavos: billsCents,
+          sharePercent: sharePct,
+          notes: panel.querySelector("#colNotes").value
+        },
+        myColRecord,
+        ctx.getActorName(),
+        myEmail
+      );
+      mgrUiState.activeScheduleIdForReport = "";
+      ctx.showToast(`Collection report submitted & added to history for ${pObj.partnerCode}!`);
+    } catch (err) {
+      ctx.showToast(formatActionableErrorWithNextStep(err), true);
+      btn.disabled = false;
+    }
+  });
+}
+
 export function renderManagerTab(panel, tabId, ctx) {
   switch (tabId) {
     case "mgr-overview":
@@ -2464,12 +3343,6 @@ export function renderManagerTab(panel, tabId, ctx) {
       break;
     case "mgr-repairs":
       renderRepairDispatchTab(panel, ctx);
-      break;
-    case "mgr-branches":
-      renderBranchesTab(panel, ctx);
-      break;
-    case "mgr-depts":
-      renderDepartmentsTab(panel, ctx);
       break;
     case "mgr-shop":
       renderShopManagementTab(panel, ctx);

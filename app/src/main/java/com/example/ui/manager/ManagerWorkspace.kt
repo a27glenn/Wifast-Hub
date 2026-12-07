@@ -33,6 +33,8 @@ import com.example.util.CommissionCalculator
 import com.example.util.CurrencyFormatter
 import com.example.util.ImageAttachmentUtils
 import com.example.util.LocationHelper
+import com.example.util.RoleWorkflowFaqs
+import com.example.util.WorkflowEngine
 import com.example.viewmodel.MarketplaceViewModel
 import java.util.Locale
 
@@ -60,7 +62,7 @@ fun ManagerWorkspace(
     branches: List<Branch> = emptyList(),
     partners: List<PisoWifiPartner> = emptyList()
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=Overview, 1=Customers, 2=Technicians, 3=Repairs, 4=Departments, 5=Marketplace, 6=Analytics & Links, 7=Partners & Branches
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Overview, 1=Customers, 2=Technicians, 3=Repairs, 4=Marketplace, 5=Analytics & Links
     val callerEmail = viewModel?.currentUserEmail.orEmpty()
     val isAdminRole = viewModel?.isAdmin?.value == true && viewModel.workspaceMode.value == com.example.viewmodel.WorkspaceMode.ADMIN
 
@@ -133,33 +135,19 @@ fun ManagerWorkspace(
             Tab(
                 selected = selectedTab == 4,
                 onClick = { selectedTab = 4 },
-                text = { Text("Departments (${departments.size})") },
-                icon = { Icon(Icons.Filled.AccountTree, contentDescription = null) },
-                modifier = Modifier.testTag("manager_tab_departments")
-            )
-            Tab(
-                selected = selectedTab == 5,
-                onClick = { selectedTab = 5 },
                 text = { Text("Marketplace (${products.size})") },
                 icon = { Icon(Icons.Filled.Storefront, contentDescription = null) },
                 modifier = Modifier.testTag("manager_tab_marketplace")
             )
             val pendingAnalyticsCount = allAffiliatePayoutRequests.count { it.status == PayoutStatus.PENDING.name } + pendingPaymentsCount
             Tab(
-                selected = selectedTab == 6,
-                onClick = { selectedTab = 6 },
+                selected = selectedTab == 5,
+                onClick = { selectedTab = 5 },
                 text = {
                     Text(if (pendingAnalyticsCount > 0) "Payments & Stats ($pendingAnalyticsCount)" else "Analytics & Links")
                 },
                 icon = { Icon(Icons.Filled.Analytics, contentDescription = null) },
                 modifier = Modifier.testTag("manager_tab_analytics")
-            )
-            Tab(
-                selected = selectedTab == 7,
-                onClick = { selectedTab = 7 },
-                text = { Text("Branches (${branches.size})") },
-                icon = { Icon(Icons.Filled.Storefront, contentDescription = null) },
-                modifier = Modifier.testTag("manager_tab_partners_branches")
             )
         }
 
@@ -241,23 +229,10 @@ fun ManagerWorkspace(
                     )
                 },
                 onDeleteJob = { job -> viewModel?.deleteRepairJob(job) },
-                onMarkJobCompleted = { job, note -> viewModel?.managerMarkJobCompleted(job, note) }
+                onMarkJobCompleted = { job, note -> viewModel?.managerMarkJobCompleted(job, note) },
+                onApproveJobRequest = { job -> viewModel?.adminApproveJobRequest(job) }
             )
-            4 -> DepartmentsManagementTab(
-                departments = departments,
-                managers = managers,
-                categories = categories,
-                isBusy = isBusy,
-                onSaveDepartment = { id, name, desc, cats, emails, names, maxMgrs, active ->
-                    viewModel?.saveDepartment(id, name, desc, cats, emails, names, maxMgrs, active)
-                },
-                onDeleteDepartment = { dept -> viewModel?.deleteDepartment(dept) },
-                technicians = technicians,
-                onSaveDepartmentWithTechs = { id, name, desc, cats, emails, names, maxMgrs, active, techIds, techNames, maxTechs ->
-                    viewModel?.saveDepartment(id, name, desc, cats, emails, names, maxMgrs, active, techIds, techNames, maxTechs)
-                }
-            )
-            5 -> ProductMarketplaceManagementTab(
+            4 -> ProductMarketplaceManagementTab(
                 products = products,
                 productOrders = productOrders,
                 isBusy = isBusy,
@@ -274,7 +249,7 @@ fun ManagerWorkspace(
                 },
                 onDeleteBanner = { banner -> viewModel?.deleteMarketplaceBanner(banner) }
             )
-            6 -> ManagerAnalyticsAndLinksTab(
+            5 -> ManagerAnalyticsAndLinksTab(
                 jobs = jobs,
                 productOrders = productOrders,
                 platformSettings = platformSettings,
@@ -304,26 +279,6 @@ fun ManagerWorkspace(
                 },
                 onVerifyPayment = { pay, verify, notes ->
                     viewModel?.adminVerifyPayment(pay, verify, notes)
-                }
-            )
-            7 -> ManagerPartnersAndBranchesTab(
-                branches = branches,
-                partners = partners,
-                isBusy = isBusy,
-                onSaveBranch = { id, name, cityArea, coverageAreas, address, phone, active ->
-                    viewModel?.saveBranch(
-                        existingBranchId = id,
-                        name = name,
-                        cityArea = cityArea,
-                        coverageAreas = coverageAreas,
-                        address = address,
-                        phone = phone,
-                        active = active
-                    )
-                },
-                onDeleteBranch = { branch -> viewModel?.deleteBranch(branch) },
-                onUpdatePartnerStatus = { partnerId, status ->
-                    viewModel?.updatePartnerStatus(partnerId, status)
                 }
             )
         }
@@ -576,7 +531,7 @@ private fun ManagerOverviewTab(
         item {
             Text("Manager Operations Monitor", style = MaterialTheme.typography.headlineSmall)
             Text(
-                "Review new job orders first, assign active technicians, approve claims, and manage departments & marketplace.",
+                "Review new job orders first, assign active technicians, approve claims, and manage marketplace & payments.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -625,21 +580,23 @@ private fun ManagerOverviewTab(
                     Text("Manage Repairs")
                 }
                 FilledTonalButton(onClick = { onNavigateTab(4) }) {
-                    Icon(Icons.Filled.AccountTree, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Departments")
-                }
-                FilledTonalButton(onClick = { onNavigateTab(5) }) {
                     Icon(Icons.Filled.Storefront, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Marketplace")
                 }
-                FilledTonalButton(onClick = { onNavigateTab(6) }) {
+                FilledTonalButton(onClick = { onNavigateTab(5) }) {
                     Icon(Icons.Filled.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (pendingPaymentsCount > 0) "Verify Payments ($pendingPaymentsCount)" else "Payments & Stats")
                 }
             }
+        }
+        item {
+            ExpandableWorkflowFaqCard(
+                title = "Manager Workflow Guide & FAQ",
+                items = RoleWorkflowFaqs.managerFaqs,
+                testTagPrefix = "manager_faq"
+            )
         }
     }
 
@@ -1274,7 +1231,8 @@ private fun ManagerJobsTab(
         departmentId: String
     ) -> Unit,
     onDeleteJob: (RepairJob) -> Unit,
-    onMarkJobCompleted: (RepairJob, String) -> Unit = { _, _ -> }
+    onMarkJobCompleted: (RepairJob, String) -> Unit = { _, _ -> },
+    onApproveJobRequest: (RepairJob) -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var filterGroup by remember { mutableStateOf("ALL") }
@@ -1384,6 +1342,18 @@ private fun ManagerJobsTab(
                                         enabled = !isBusy,
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("mgr_decline_claim_${job.id}")
                                     ) { Text("Decline Claim", color = MaterialTheme.colorScheme.error) }
+                                }
+                                if (isAdmin && WorkflowEngine.canAdminApproveJob(job)) {
+                                    Button(
+                                        onClick = { onApproveJobRequest(job) },
+                                        enabled = !isBusy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = WiFastEmerald),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("mgr_admin_approve_job_${job.id}")
+                                    ) {
+                                        Icon(Icons.Filled.ThumbUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Approve Request")
+                                    }
                                 }
                                 if (job.status == JobStatus.PENDING.name) {
                                     FilledTonalButton(
@@ -1676,6 +1646,11 @@ private fun ManagerEditJobDialog(
     var departmentId by remember(job.id) { mutableStateOf(job.departmentId) }
     val preferredDateMillis = job.preferredDateMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
 
+    val cleanDevice = deviceModel.trim()
+    val cleanProblem = problemDescription.trim()
+    val cleanCity = cityArea.trim()
+    val isFormValid = cleanDevice.isNotEmpty() && cleanProblem.length >= 5 && cleanCity.length >= 2
+
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("manager_edit_job_dialog"),
@@ -1689,22 +1664,28 @@ private fun ManagerEditJobDialog(
                     value = deviceModel,
                     onValueChange = { deviceModel = it },
                     label = { Text("Device / Equipment Model *") },
+                    isError = cleanDevice.isEmpty(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("mgr_edit_device_input")
                 )
                 OutlinedTextField(
                     value = problemDescription,
                     onValueChange = { problemDescription = it },
-                    label = { Text("Problem Description / Details *") },
+                    label = { Text("Problem Description / Details * (min 5 chars)") },
+                    isError = cleanProblem.length < 5,
+                    supportingText = if (cleanProblem.length < 5) {
+                        { Text("Enter at least 5 characters so updates save cleanly.") }
+                    } else null,
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth().testTag("mgr_edit_problem_input")
                 )
                 OutlinedTextField(
                     value = cityArea,
                     onValueChange = { cityArea = it },
-                    label = { Text("City / Area") },
+                    label = { Text("City / Area / Branch *") },
+                    isError = cleanCity.length < 2,
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("mgr_edit_city_input")
                 )
                 OutlinedTextField(
                     value = preferredSchedule,
@@ -1727,11 +1708,16 @@ private fun ManagerEditJobDialog(
                     }
                 }
                 if (departments.isNotEmpty()) {
-                    Text("Department", style = MaterialTheme.typography.labelLarge)
+                    Text("Department Routing", style = MaterialTheme.typography.labelLarge)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        FilterChip(
+                            selected = departmentId.isBlank(),
+                            onClick = { departmentId = "" },
+                            label = { Text("Auto by City/Branch") }
+                        )
                         departments.filter { it.active }.forEach { dept ->
                             FilterChip(
                                 selected = departmentId == dept.id,
@@ -1758,29 +1744,29 @@ private fun ManagerEditJobDialog(
             }
         },
         confirmButton = {
-                Button(
-                    onClick = {
-                        onSave(
-                            deviceModel.trim(),
-                            problemDescription.trim(),
-                            cityArea.trim(),
-                            preferredSchedule.trim(),
-                            preferredDateMillis,
-                            scheduleStatus,
-                            scheduleRemarks.trim(),
-                            latestNotes.trim(),
-                            departmentId
-                        )
-                    },
-                    enabled = deviceModel.trim().isNotBlank() && problemDescription.trim().isNotBlank(),
-                    modifier = Modifier.testTag("mgr_save_edit_job_button")
-                ) { Text("Save Updates") }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-            }
-        )
-    }
+            Button(
+                onClick = {
+                    onSave(
+                        cleanDevice,
+                        cleanProblem,
+                        cleanCity,
+                        preferredSchedule.trim(),
+                        preferredDateMillis,
+                        scheduleStatus,
+                        scheduleRemarks.trim(),
+                        latestNotes.trim(),
+                        departmentId
+                    )
+                },
+                enabled = isFormValid,
+                modifier = Modifier.testTag("mgr_save_edit_job_button")
+            ) { Text("Save Updates") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
 
 @Composable
 private fun ManagerAnalyticsAndLinksTab(

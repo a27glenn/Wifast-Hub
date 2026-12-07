@@ -37,6 +37,10 @@ import com.example.auth.GoogleSignInButton
 import com.example.auth.SignInRolePreferences
 import com.example.model.UserRole
 import com.example.ui.components.ContactPhonePickerButton
+import com.example.util.HeaderLanguageSwitcher
+import com.example.util.LanguagePreferences
+import com.example.util.LocalAppLanguage
+import com.example.util.LocalAppStrings
 
 @Composable
 fun AuthScreen(
@@ -44,6 +48,8 @@ fun AuthScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val appLanguage = LocalAppLanguage.current
+    val strings = LocalAppStrings.current
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showRegisterForm by remember { mutableStateOf(false) }
 
@@ -78,12 +84,21 @@ fun AuthScreen(
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(12.dp))
-
             Column(
                 modifier = Modifier.widthIn(max = 520.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    HeaderLanguageSwitcher(
+                        currentLanguage = appLanguage,
+                        onSelectLanguage = { LanguagePreferences.setLanguage(context, it) }
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     tonalElevation = 4.dp,
@@ -104,14 +119,14 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(24.dp))
 
                 Text(
-                    text = "WiFast Repair Hub",
+                    text = strings.appTitle,
                     style = MaterialTheme.typography.displaySmall,
                     color = MaterialTheme.colorScheme.primary,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Repair Services. Trusted Technicians. Reliable Solutions.",
+                    text = strings.authTagline,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -169,7 +184,7 @@ fun AuthScreen(
                 }
 
                 GoogleSignInButton(
-                    label = "Sign in with Google",
+                    label = strings.signInWithGoogle,
                     icon = Icons.Filled.VerifiedUser,
                     tagName = "google_sign_in_button",
                     onBeforeLaunch = {
@@ -202,7 +217,7 @@ fun AuthScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (showRegisterForm) "Hide Create User Form" else "Create User (Register)",
+                        text = if (showRegisterForm) strings.hideCreateUserForm else strings.createUserRegister,
                         style = MaterialTheme.typography.labelLarge
                     )
                 }

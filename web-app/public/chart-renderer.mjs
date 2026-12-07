@@ -90,14 +90,87 @@ export async function mountCategoryCostAreaChart(container, chartData) {
   }
 }
 
+export function normalizePartnerChartData(analytics = {}) {
+  const rawMonthly = Array.isArray(analytics?.monthlySeries) ? analytics.monthlySeries : [];
+  const monthly = rawMonthly.map((m) => ({
+    month: m?.month || "",
+    salesPesos: Number(m?.grossSalesPesos ?? m?.salesPesos ?? 0) || 0,
+    payoutsPesos: Number(m?.sharePayoutsPesos ?? m?.payoutsPesos ?? 0) || 0,
+    mau: Number(m?.mau ?? 0) || 0
+  }));
+
+  const rawForecast = Array.isArray(analytics?.predictiveTrendSeries)
+    ? analytics.predictiveTrendSeries
+    : Array.isArray(analytics?.forecastSeries)
+    ? analytics.forecastSeries
+    : [];
+  const forecast = rawForecast.map((f) => ({
+    month: f?.month || "",
+    forecastPesos: Number(f?.projectedSalesPesos ?? f?.forecastPesos ?? 0) || 0
+  }));
+
+  const rawScatter = Array.isArray(analytics?.scatterEfficiencySeries)
+    ? analytics.scatterEfficiencySeries
+    : Array.isArray(analytics?.efficiencyScatter)
+    ? analytics.efficiencyScatter
+    : [];
+  const scatter = rawScatter.map((s) => ({
+    name: s?.name || "Partner",
+    salesPesos: Number(s?.salesPesos ?? 0) || 0,
+    payoutPercent: Number(s?.payoutPercent ?? 0) || 0
+  }));
+
+  const rawGrowth = Array.isArray(analytics?.growthUptimeSeries)
+    ? analytics.growthUptimeSeries
+    : Array.isArray(analytics?.growthSeries)
+    ? analytics.growthSeries
+    : [];
+  const growth = rawGrowth.map((g) => ({
+    month: g?.month || "",
+    mau: Number(g?.mau ?? 0) || 0,
+    uptimePercent: Number(g?.uptimePct ?? g?.uptimePercent ?? 99) || 99
+  }));
+
+  return { monthly, forecast, scatter, growth };
+}
+
+function renderPartnerMonthlyBarsSvg(monthly = []) {
+  const rows = monthly.length ? monthly : [{ month: "Now", salesPesos: 0, payoutsPesos: 0 }];
+  const w = 360;
+  const h = 140;
+  const padB = 22;
+  const padT = 12;
+  const maxVal = Math.max(100, ...rows.flatMap((r) => [r.salesPesos, r.payoutsPesos]));
+  const slotW = (w - 20) / rows.length;
+  const bars = rows
+    .map((r, i) => {
+      const x0 = 10 + i * slotW;
+      const bw = Math.max(8, slotW * 0.34);
+      const salesH = Math.max(2, ((r.salesPesos || 0) / maxVal) * (h - padB - padT));
+      const payH = Math.max(2, ((r.payoutsPesos || 0) / maxVal) * (h - padB - padT));
+      return `
+        <rect x="${(x0 + 2).toFixed(1)}" y="${(h - padB - salesH).toFixed(1)}" width="${bw.toFixed(1)}" height="${salesH.toFixed(1)}" rx="3" fill="#3B82F6"/>
+        <rect x="${(x0 + 4 + bw).toFixed(1)}" y="${(h - padB - payH).toFixed(1)}" width="${bw.toFixed(1)}" height="${payH.toFixed(1)}" rx="3" fill="#10B981"/>
+        <text x="${(x0 + slotW * 0.45).toFixed(1)}" y="${h - 6}" text-anchor="middle" fill="#94A3B8" font-size="9">${escapeHtml(r.month)}</text>`;
+    })
+    .join("");
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="140" role="img" aria-label="Monthly sales vs share payouts bar chart">${bars}</svg>`;
+}
+
 function renderSimplePartnerFallbackHtml(analytics) {
-  const monthly = analytics?.monthlySeries || [];
-  const scatter = analytics?.efficiencyScatter || [];
+  const { monthly, forecast, scatter } = normalizePartnerChartData(analytics);
+  const totalSales = monthly.reduce((acc, m) => acc + (Number(m.salesPesos) || 0), 0);
+  const totalPayouts = monthly.reduce((acc, m) => acc + (Number(m.payoutsPesos) || 0), 0);
   return `
     <div class="grid-2">
       <div class="card-inset">
-        <div class="small muted">Monthly Sales vs Earned Share Payouts (PHP)</div>
+        <div class="row-between small muted">
+          <span>Monthly Sales vs Earned Share Payouts (PHP)</span>
+          <strong>₱${totalSales.toFixed(0)} / ₱${totalPayouts.toFixed(0)}</strong>
+        </div>
+        <div class="mt-8">${renderPartnerMonthlyBarsSvg(monthly)}</div>
         ${monthly
+          .slice(-3)
           .map(
             (m) => `
           <div class="row-between small mt-4">
@@ -108,17 +181,27 @@ function renderSimplePartnerFallbackHtml(analytics) {
           .join("")}
       </div>
       <div class="card-inset">
-        <div class="small muted">3-Month Forecast & Efficiency</div>
-        ${(analytics?.forecastSeries || [])
+        <div class="small muted">3-Month Revenue Forecast &amp; Efficiency</div>
+        ${forecast
           .map(
             (f) => `
-          <div class="row-between small mt-4">
+          <div class="row-between small mt-8">
             <span>${escapeHtml(f.month)}</span>
-            <strong>Forecast ₱${Number(f.forecastPesos || 0).toFixed(0)}</strong>
+            <strong>₱${Number(f.forecastPesos || 0).toFixed(2)}</strong>
           </div>`
           )
           .join("")}
-        <div class="small muted mt-8">Active Partners Plotted: ${scatter.length}</div>
+        <div class="small muted mt-12">Active Partners Plotted: <strong>${scatter.length}</strong></div>
+        ${scatter
+          .slice(0, 4)
+          .map(
+            (s) => `
+          <div class="row-between small mt-4">
+            <span>${escapeHtml(s.name)}</span>
+            <span>₱${Number(s.salesPesos || 0).toFixed(0)} (${escapeHtml(s.payoutPercent)}% share)</span>
+          </div>`
+          )
+          .join("")}
       </div>
     </div>
   `;
@@ -126,6 +209,7 @@ function renderSimplePartnerFallbackHtml(analytics) {
 
 export async function mountPartnerDashboardCharts(container, analytics) {
   if (!container) return;
+  const normalized = normalizePartnerChartData(analytics);
   container.innerHTML = renderSimplePartnerFallbackHtml(analytics);
 
   try {
@@ -147,10 +231,7 @@ export async function mountPartnerDashboardCharts(container, analytics) {
       Legend
     } = Recharts;
 
-    const monthly = analytics?.monthlySeries || [];
-    const forecast = analytics?.forecastSeries || [];
-    const scatter = analytics?.efficiencyScatter || [];
-    const growth = analytics?.growthSeries || [];
+    const { monthly, forecast, scatter, growth } = normalized;
 
     const cardStyle = {
       background: "rgba(15, 23, 42, 0.72)",
@@ -260,6 +341,6 @@ export async function mountPartnerDashboardCharts(container, analytics) {
     const root = getOrCreateRoot(container, createRoot);
     root.render(gridEl);
   } catch {
-    // Fallback HTML remains rendered
+    // Fallback SVG + cards remain rendered cleanly
   }
 }

@@ -64,6 +64,20 @@ fun DepartmentsManagementTab(
         technicianIds: List<String>,
         technicianNames: Map<String, String>,
         maxTechnicians: Long
+    ) -> Unit)? = null,
+    onSaveDepartmentFull: ((
+        deptId: String?,
+        name: String,
+        description: String,
+        serviceCategories: List<String>,
+        managerEmails: List<String>,
+        managerNames: Map<String, String>,
+        maxManagers: Long,
+        active: Boolean,
+        technicianIds: List<String>,
+        technicianNames: Map<String, String>,
+        maxTechnicians: Long,
+        serviceAreas: List<String>
     ) -> Unit)? = null
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -180,6 +194,19 @@ fun DepartmentsManagementTab(
                                 }
                             }
                         }
+                        if (dept.serviceAreas.isNotEmpty()) {
+                            Text("Service Cities / Branches:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                dept.serviceAreas.forEach { area ->
+                                    GenericStatusBadge(label = area, tone = BadgeTone.SUCCESS)
+                                }
+                            }
+                        }
                         Text("Assigned Managers ($assignedCount / $capacity):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         if (dept.managerEmails.isEmpty()) {
                             Text(
@@ -257,6 +284,7 @@ fun DepartmentsManagementTab(
         var maxManagers by remember(current) { mutableLongStateOf((current?.maxManagers ?: 2L).coerceIn(2L, 20L)) }
         var maxTechnicians by remember(current) { mutableLongStateOf((current?.maxTechnicians ?: 10L).coerceIn(1L, 50L)) }
         var selectedCategories by remember(current) { mutableStateOf(current?.serviceCategories?.toSet() ?: emptySet()) }
+        var serviceAreasInput by remember(current) { mutableStateOf(current?.serviceAreas?.joinToString(", ").orEmpty()) }
         var selectedManagerEmails by remember(current) { mutableStateOf(current?.managerEmails?.toSet() ?: emptySet()) }
         var selectedTechIds by remember(current) { mutableStateOf(current?.technicianIds?.toSet() ?: emptySet()) }
         var active by remember(current) { mutableStateOf(current?.active ?: true) }
@@ -290,6 +318,14 @@ fun DepartmentsManagementTab(
                         label = { Text("Department Scope / Notes") },
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth().testTag("department_desc_input")
+                    )
+                    OutlinedTextField(
+                        value = serviceAreasInput,
+                        onValueChange = { serviceAreasInput = it },
+                        label = { Text("Service Cities / Branches (comma-separated)") },
+                        placeholder = { Text("e.g., Lapu-Lapu City, Mandaue City") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("department_service_areas_input")
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -513,7 +549,27 @@ fun DepartmentsManagementTab(
                                 ?: current?.technicianNames?.get(tid)
                                 ?: tid
                         }
-                        if (onSaveDepartmentWithTechs != null) {
+                        val parsedAreas = serviceAreasInput
+                            .split(",")
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                        if (onSaveDepartmentFull != null) {
+                            onSaveDepartmentFull(
+                                current?.id,
+                                name.trim(),
+                                description.trim(),
+                                selectedCategories.toList(),
+                                selectedManagerEmails.toList(),
+                                namesMap,
+                                maxManagers,
+                                active,
+                                selectedTechIds.toList(),
+                                techNamesMap,
+                                maxTechnicians,
+                                parsedAreas
+                            )
+                        } else if (onSaveDepartmentWithTechs != null) {
                             onSaveDepartmentWithTechs(
                                 current?.id,
                                 name.trim(),

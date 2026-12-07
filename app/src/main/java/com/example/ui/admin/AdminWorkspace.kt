@@ -2,11 +2,13 @@ package com.example.ui.admin
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -18,18 +20,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.*
 import com.example.notifications.SoundAlertPlayer
 import com.example.ui.components.*
+import com.example.ui.manager.ManagerPartnersAndBranchesTab
 import com.example.ui.theme.*
 import com.example.util.CommissionCalculator
 import com.example.util.CurrencyFormatter
+import com.example.util.WorkflowEngine
 import com.example.viewmodel.MarketplaceViewModel
 import com.example.viewmodel.ReportPeriod
 import java.util.Locale
@@ -55,7 +61,15 @@ fun AdminWorkspace(
     products: List<ProductItem> = emptyList(),
     productOrders: List<ProductOrder> = emptyList(),
     affiliateReferrals: List<AffiliateReferral> = emptyList(),
-    banners: List<MarketplaceBanner> = emptyList()
+    banners: List<MarketplaceBanner> = emptyList(),
+    partnerCollectors: List<PartnerCollector> = emptyList(),
+    onReviewPartnerCollector: (PartnerCollector, String) -> Unit = { _, _ -> },
+    onDeletePartnerCollector: (PartnerCollector) -> Unit = {},
+    branches: List<Branch> = emptyList(),
+    pisoWifiPartners: List<PisoWifiPartner> = emptyList(),
+    partnerDepartments: List<PartnerDepartment> = emptyList(),
+    visitorSessions: List<VisitorSession> = emptyList(),
+    onClearOfflineVisitors: () -> Unit = {}
 ) {
     val completedStatuses = listOf(
         JobStatus.COMPLETED.name,
@@ -117,13 +131,39 @@ fun AdminWorkspace(
                 icon = { Icon(Icons.Filled.Storefront, null) },
                 modifier = Modifier.testTag("admin_tab_marketplace")
             )
+            Tab(
+                selected = selectedTab == 11,
+                onClick = { selectedTab = 11 },
+                text = { Text("Branches (${branches.size})") },
+                icon = { Icon(Icons.Filled.LocationCity, null) },
+                modifier = Modifier.testTag("admin_tab_branches")
+            )
+            Tab(
+                selected = selectedTab == 12,
+                onClick = { selectedTab = 12 },
+                text = { Text("Partners (${pisoWifiPartners.size})") },
+                icon = { Icon(Icons.Filled.Router, null) },
+                modifier = Modifier.testTag("admin_tab_pisowifi_partners")
+            )
         }
 
         val coAdmins by viewModel.allCoAdmins.collectAsStateWithLifecycle(initialValue = emptyList())
         val affiliatePayoutRequests by viewModel.allAffiliatePayoutRequests.collectAsStateWithLifecycle(initialValue = emptyList())
 
         when (selectedTab) {
-            0 -> AdminOverviewTab(users, technicians, jobs, ledger, payouts, disputes, managers.size)
+            0 -> AdminOverviewTab(
+                users = users,
+                technicians = technicians,
+                jobs = jobs,
+                ledger = ledger,
+                payouts = payouts,
+                disputes = disputes,
+                managersCount = managers.size,
+                pendingCollectorsCount = partnerCollectors.count { it.isPending },
+                visitorSessions = visitorSessions,
+                isBusy = isBusy,
+                onClearOfflineVisitors = onClearOfflineVisitors
+            )
             1 -> AdminTechniciansTab(viewModel, technicians, jobs, ledger, isBusy)
             2 -> AdminRepairsTab(viewModel, activeJobs, technicians, departments, isBusy, onOpenJob)
             3 -> AdminFinanceTab(viewModel, payments, payouts, settings, isBusy, affiliateReferrals, affiliatePayoutRequests)
@@ -147,7 +187,10 @@ fun AdminWorkspace(
                 onSaveCoAdmin = { email, name, notes, status ->
                     viewModel.adminSaveCoAdmin(email, name, notes, status)
                 },
-                onDeleteCoAdmin = { viewModel.adminDeleteCoAdmin(it) }
+                onDeleteCoAdmin = { viewModel.adminDeleteCoAdmin(it) },
+                partnerCollectors = partnerCollectors,
+                onReviewPartnerCollector = onReviewPartnerCollector,
+                onDeletePartnerCollector = onDeletePartnerCollector
             )
             7 -> AdminCategoriesTab(
                 categories = categories,
@@ -177,6 +220,9 @@ fun AdminWorkspace(
                 technicians = technicians,
                 onSaveDepartmentWithTechs = { id, name, desc, cats, emails, names, maxMgrs, active, techIds, techNames, maxTechs ->
                     viewModel.saveDepartment(id, name, desc, cats, emails, names, maxMgrs, active, techIds, techNames, maxTechs)
+                },
+                onSaveDepartmentFull = { id, name, desc, cats, emails, names, maxMgrs, active, techIds, techNames, maxTechs, areas ->
+                    viewModel.saveDepartment(id, name, desc, cats, emails, names, maxMgrs, active, techIds, techNames, maxTechs, areas)
                 }
             )
             10 -> ProductMarketplaceManagementTab(
@@ -196,6 +242,36 @@ fun AdminWorkspace(
                 },
                 onDeleteBanner = { viewModel.deleteMarketplaceBanner(it) }
             )
+            11 -> ManagerPartnersAndBranchesTab(
+                branches = branches,
+                partners = pisoWifiPartners,
+                isBusy = isBusy,
+                onSaveBranch = { id, name, city, coverage, addr, phone, active ->
+                    viewModel.saveBranch(id, name, city, coverage, addr, phone, active)
+                },
+                onDeleteBranch = { viewModel.deleteBranch(it) },
+                onUpdatePartnerStatus = { partnerId, status -> viewModel.updatePartnerStatus(partnerId, status) },
+                managers = managers,
+                onSaveBranchFull = { id, name, city, coverage, addr, phone, active, mgrEmails ->
+                    viewModel.saveBranch(id, name, city, coverage, addr, phone, active, mgrEmails)
+                }
+            )
+            12 -> AdminPartnerSegregationTab(
+                partners = pisoWifiPartners,
+                partnerDepartments = partnerDepartments,
+                branches = branches,
+                managers = managers,
+                isBusy = isBusy,
+                onSavePartnerDepartment = { deptId, name, desc, mgrEmails, active, areas, bId, bName ->
+                    viewModel.savePartnerDepartment(deptId, name, desc, mgrEmails, active, areas, bId, bName)
+                },
+                onSegregatePartner = { partner, mgrEmail, mgrName, bId, bName, dId, city ->
+                    viewModel.adminSegregatePisoWifiPartner(partner, mgrEmail, mgrName, bId, bName, dId, city)
+                },
+                onUpdatePartnerStatus = { partnerId, newStatus ->
+                    viewModel.updatePartnerStatus(partnerId, newStatus)
+                }
+            )
         }
     }
 }
@@ -208,46 +284,60 @@ private fun AdminOverviewTab(
     ledger: List<CommissionEntry>,
     payouts: List<PayoutRequest>,
     disputes: List<Dispute>,
-    managersCount: Int = 0
+    managersCount: Int = 0,
+    pendingCollectorsCount: Int = 0,
+    visitorSessions: List<VisitorSession> = emptyList(),
+    isBusy: Boolean = false,
+    onClearOfflineVisitors: () -> Unit = {}
 ) {
     val totalCustomers = users.count { it.role == UserRole.CUSTOMER.name }
     val pendingTechs = technicians.count { it.approvalStatus == TechApprovalStatus.PENDING.name }
     val activeJobs = jobs.count { it.status !in listOf(JobStatus.CLOSED.name, JobStatus.CANCELLED.name, JobStatus.COMPLETED.name, JobStatus.CUSTOMER_CONFIRMED.name) }
     val completedJobs = jobs.count { it.status in listOf(JobStatus.COMPLETED.name, JobStatus.CUSTOMER_CONFIRMED.name, JobStatus.CLOSED.name) }
-    val cancelledJobs = jobs.count { it.status == JobStatus.CANCELLED.name }
     val totalRevenue = ledger.sumOf { it.totalCustomerChargeCentavos }
     val totalCommissions = ledger.sumOf { it.commissionCentavos }
     val payableBalances = ledger.filter { it.settlementStatus != SettlementStatus.PAID_OUT.name }.sumOf { it.technicianTotalPayableCentavos }
     val pendingPayouts = payouts.count { it.status == PayoutStatus.PENDING.name }
     val pendingDisputes = disputes.count { it.status in listOf(DisputeStatus.OPEN.name, DisputeStatus.UNDER_REVIEW.name) }
 
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(15_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+    val visitorSummary = remember(visitorSessions, nowMillis) {
+        VisitorMonitorHelper.summarize(visitorSessions, nowMillis)
+    }
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("admin_overview_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             Text("WiFast Operations Dashboard", style = MaterialTheme.typography.headlineSmall)
-            Text("Real-time marketplace metrics, commission revenue, and governance.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Real-time marketplace metrics, live visitors, commission revenue, and governance.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatMetricCard("Live Visitors", visitorSummary.liveTotal.toString(), Icons.Filled.Visibility, WiFastEmerald, Modifier.weight(1f))
                 StatMetricCard("Customers", totalCustomers.toString(), Icons.Filled.People, modifier = Modifier.weight(1f))
                 StatMetricCard("Technicians", technicians.size.toString(), Icons.Filled.Engineering, modifier = Modifier.weight(1f))
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatMetricCard("Managers", managersCount.toString(), Icons.Filled.SupervisedUserCircle, WiFastBlue, Modifier.weight(1f))
-            }
-        }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatMetricCard("Pending Techs", pendingTechs.toString(), Icons.Filled.PendingActions, WiFastAmber, Modifier.weight(1f))
-                StatMetricCard("Active", activeJobs.toString(), Icons.Filled.Handyman, WiFastBlue, Modifier.weight(1f))
-                StatMetricCard("Completed", completedJobs.toString(), Icons.Filled.CheckCircle, WiFastEmerald, Modifier.weight(1f))
+                StatMetricCard("Active Jobs", activeJobs.toString(), Icons.Filled.Handyman, WiFastBlue, Modifier.weight(1f))
             }
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatMetricCard("Total Jobs", jobs.size.toString(), Icons.AutoMirrored.Filled.Assignment, modifier = Modifier.weight(1f))
-                StatMetricCard("Cancelled", cancelledJobs.toString(), Icons.Filled.Cancel, WiFastRose, Modifier.weight(1f))
+                StatMetricCard("Completed", completedJobs.toString(), Icons.Filled.CheckCircle, WiFastEmerald, Modifier.weight(1f))
+                StatMetricCard("Pending Collectors", pendingCollectorsCount.toString(), Icons.Filled.HowToReg, WiFastAmber, Modifier.weight(1f))
                 StatMetricCard("Pending Payouts", pendingPayouts.toString(), Icons.Filled.Payments, WiFastAmber, Modifier.weight(1f))
             }
         }
@@ -261,6 +351,288 @@ private fun AdminOverviewTab(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatMetricCard("Open Disputes", pendingDisputes.toString(), Icons.Filled.Gavel, WiFastRose, Modifier.weight(1f))
                 StatMetricCard("Payable Balances", CurrencyFormatter.formatCentavos(payableBalances), Icons.Filled.AccountBalanceWallet, WiFastAmber, Modifier.weight(1f))
+            }
+        }
+        item {
+            RealtimeVisitorsMonitorCard(
+                visitorSessions = visitorSessions,
+                nowMillis = nowMillis,
+                isBusy = isBusy,
+                onClearOffline = onClearOfflineVisitors
+            )
+        }
+    }
+}
+
+@Composable
+fun RealtimeVisitorsMonitorCard(
+    visitorSessions: List<VisitorSession>,
+    nowMillis: Long = System.currentTimeMillis(),
+    isBusy: Boolean = false,
+    onClearOffline: () -> Unit = {}
+) {
+    var platformFilter by remember { mutableStateOf("ALL_LIVE") }
+    var includeOffline by remember { mutableStateOf(false) }
+
+    val summary = remember(visitorSessions, nowMillis) {
+        VisitorMonitorHelper.summarize(visitorSessions, nowMillis)
+    }
+    val filteredSessions = remember(visitorSessions, platformFilter, includeOffline, nowMillis) {
+        VisitorMonitorHelper.filterSessions(
+            sessions = visitorSessions,
+            filter = platformFilter,
+            includeOffline = includeOffline,
+            nowMillis = nowMillis
+        )
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = CardDefaults.outlinedCardBorder(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_realtime_visitors_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(if (summary.liveTotal > 0) WiFastEmerald else MaterialTheme.colorScheme.outline)
+                    )
+                    Column {
+                        Text(
+                            text = "Realtime Visitors Monitor",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${summary.liveTotal} live now (${summary.onlineCount} active, ${summary.idleCount} idle) • Web ${summary.webCount} • Android ${summary.androidCount} • Win ${summary.windowsCount}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (summary.offlineCount > 0) {
+                    TextButton(
+                        onClick = onClearOffline,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_clear_offline_visitors_button")
+                    ) {
+                        Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Clear (${summary.offlineCount})")
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = WiFastEmerald.copy(alpha = 0.12f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Active", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${summary.onlineCount}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = WiFastEmerald)
+                    }
+                }
+                Surface(
+                    color = WiFastAmber.copy(alpha = 0.12f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Idle", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${summary.idleCount}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = WiFastAmber)
+                    }
+                }
+                Surface(
+                    color = WiFastBlue.copy(alpha = 0.12f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Guests", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${summary.guestCount}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = WiFastBlue)
+                    }
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Offline", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${summary.offlineCount}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            if (summary.topSurfaces.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    summary.topSurfaces.forEach { (surfaceName, count) ->
+                        AssistChip(
+                            onClick = {},
+                            label = { Text("$surfaceName: $count", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val filterChips = listOf(
+                    "ALL_LIVE" to "All (${summary.liveTotal})",
+                    "WEB" to "Web (${summary.webCount})",
+                    "ANDROID" to "Android (${summary.androidCount})",
+                    "WINDOWS" to "Windows (${summary.windowsCount})",
+                    "GUESTS" to "Guests (${summary.guestCount})"
+                )
+                filterChips.forEach { (key, label) ->
+                    FilterChip(
+                        selected = platformFilter == key,
+                        onClick = { platformFilter = key },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("visitor_filter_$key")
+                    )
+                }
+                FilterChip(
+                    selected = includeOffline,
+                    onClick = { includeOffline = !includeOffline },
+                    label = { Text("Show Offline") },
+                    modifier = Modifier.testTag("visitor_toggle_offline")
+                )
+            }
+
+            if (filteredSessions.isEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Filled.VisibilityOff, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("No matching live visitors right now", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Visitors browsing the Web storefront or signed into Android, Web, and Windows Desktop appear here automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                filteredSessions.take(25).forEach { session ->
+                    val state = VisitorMonitorHelper.effectiveState(session, nowMillis)
+                    val dotColor = when (state) {
+                        "ONLINE" -> WiFastEmerald
+                        "IDLE" -> WiFastAmber
+                        else -> MaterialTheme.colorScheme.outline
+                    }
+                    val statusTone = when (state) {
+                        "ONLINE" -> BadgeTone.SUCCESS
+                        "IDLE" -> BadgeTone.WARNING
+                        else -> BadgeTone.DANGER
+                    }
+                    val rowId = session.id.ifBlank { session.sessionId }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("visitor_session_row_$rowId")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = session.visitorName.ifBlank { "Guest Visitor" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    GenericStatusBadge(
+                                        label = session.platform.uppercase(),
+                                        tone = BadgeTone.INFO
+                                    )
+                                    GenericStatusBadge(
+                                        label = session.visitorRole.uppercase(),
+                                        tone = statusTone
+                                    )
+                                }
+                                Text(
+                                    text = buildString {
+                                        append(VisitorMonitorHelper.formatSurfaceLabel(session.surface, session.activeTab))
+                                        if (session.cityArea.isNotBlank()) append(" • ${session.cityArea}")
+                                        if (session.language.isNotBlank()) append(" • ${session.language.uppercase()}")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = state,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = dotColor
+                                )
+                                Text(
+                                    text = VisitorMonitorHelper.formatRelativeLastSeen(session.lastSeenAtMillis, nowMillis),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -503,6 +875,18 @@ private fun AdminRepairsTab(
                                         enabled = !isBusy,
                                         modifier = Modifier.testTag("admin_decline_claim_${job.id}")
                                     ) { Text("Decline Claim", color = MaterialTheme.colorScheme.error) }
+                                }
+                                if (WorkflowEngine.canAdminApproveJob(job)) {
+                                    Button(
+                                        onClick = { viewModel.adminApproveJobRequest(job) },
+                                        enabled = !isBusy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = WiFastEmerald),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("admin_approve_job_${job.id}")
+                                    ) {
+                                        Icon(Icons.Filled.ThumbUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Approve Request")
+                                    }
                                 }
                                 if (job.status == JobStatus.PENDING.name) {
                                     FilledTonalButton(
@@ -1487,7 +1871,10 @@ fun AdminManagersTab(
     onSaveCoAdmin: (email: String, displayName: String, notes: String, status: ManagerStatus) -> Unit = { _, _, _, _ -> },
     onDeleteCoAdmin: (CoAdminRecord) -> Unit = {},
     onSaveManagerWithPhone: ((email: String, displayName: String, phone: String, notes: String, status: ManagerStatus) -> Unit)? = null,
-    onSaveManagerTyped: ((email: String, displayName: String, phone: String, notes: String, status: ManagerStatus, managerType: ManagerType) -> Unit)? = null
+    onSaveManagerTyped: ((email: String, displayName: String, phone: String, notes: String, status: ManagerStatus, managerType: ManagerType) -> Unit)? = null,
+    partnerCollectors: List<PartnerCollector> = emptyList(),
+    onReviewPartnerCollector: (PartnerCollector, String) -> Unit = { _, _ -> },
+    onDeletePartnerCollector: (PartnerCollector) -> Unit = {}
 ) {
     val context = LocalContext.current
     var editingManager by remember { mutableStateOf<ManagerRecord?>(null) }
@@ -1794,6 +2181,154 @@ fun AdminManagersTab(
                             TextButton(
                                 onClick = { deleteTarget = mgr },
                                 enabled = !isBusy
+                            ) {
+                                Text("Remove", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            val pendingCollectorsCount = partnerCollectors.count { it.isPending }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth().testTag("admin_collectors_header")
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Partner Collector Hiring Requests & Roster",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        GenericStatusBadge(
+                            label = if (pendingCollectorsCount > 0) "$pendingCollectorsCount Pending" else "${partnerCollectors.size} Total",
+                            tone = if (pendingCollectorsCount > 0) BadgeTone.WARNING else BadgeTone.INFO
+                        )
+                    }
+                    Text(
+                        "Partner Managers can hire up to 2 collectors (max 2 slots per manager). Review pending hires to Approve or Reject collector access.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        val sortedCollectors = partnerCollectors.sortedWith(
+            compareBy<PartnerCollector> {
+                when {
+                    it.isPending -> 0
+                    it.isActive -> 1
+                    it.isRejected -> 2
+                    else -> 3
+                }
+            }.thenBy { it.managerEmail }.thenBy { it.slotNumber }
+        )
+
+        if (sortedCollectors.isEmpty()) {
+            item {
+                EmptyStateCard(
+                    title = "No collector hires yet",
+                    subtitle = "Partner Collector requests hired by PisoWiFi Partner Managers will appear here for Admin approval."
+                )
+            }
+        } else {
+            items(sortedCollectors, key = { "adm_col_${it.id.ifBlank { it.resolvedEmail }}" }) { col ->
+                val badgeTone = when {
+                    col.isActive -> BadgeTone.SUCCESS
+                    col.isPending -> BadgeTone.WARNING
+                    else -> BadgeTone.DANGER
+                }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = CardDefaults.outlinedCardBorder(),
+                    modifier = Modifier.fillMaxWidth().testTag("admin_collector_card_${col.id}")
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Slot ${col.slotNumber}: ${col.displayName.ifBlank { col.resolvedEmail }}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    col.resolvedEmail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    "Manager: ${col.managerName.ifBlank { col.managerEmail }} (${col.managerEmail})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (col.phone.isNotBlank()) {
+                                    Text(
+                                        "Phone: ${col.phone}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            GenericStatusBadge(label = col.status, tone = badgeTone)
+                        }
+                        if (col.notes.isNotBlank()) {
+                            Text(
+                                col.notes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!col.isActive) {
+                                Button(
+                                    onClick = { onReviewPartnerCollector(col, "ACTIVE") },
+                                    enabled = !isBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = WiFastEmerald),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_approve_collector_${col.id}")
+                                ) {
+                                    Text("Approve")
+                                }
+                            }
+                            if (col.isPending) {
+                                OutlinedButton(
+                                    onClick = { onReviewPartnerCollector(col, "REJECTED") },
+                                    enabled = !isBusy,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_reject_collector_${col.id}")
+                                ) {
+                                    Text("Reject", color = MaterialTheme.colorScheme.error)
+                                }
+                            } else if (col.isActive) {
+                                OutlinedButton(
+                                    onClick = { onReviewPartnerCollector(col, "SUSPENDED") },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Suspend")
+                                }
+                            }
+                            TextButton(
+                                onClick = { onDeletePartnerCollector(col) },
+                                enabled = !isBusy,
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Text("Remove", color = MaterialTheme.colorScheme.error)
                             }

@@ -22,6 +22,7 @@ import {
   buildPartnerRevenueAnalytics,
   exportPartnersCsv,
   formatActionableErrorWithNextStep,
+  filterPartnersForPartnerManager,
   PISOWIFI_PARTNER_AGREEMENT_TEXT
 } from "/shared-logic.mjs";
 
@@ -85,8 +86,6 @@ export const MANAGER_TABS = [
   { id: "mgr-techs", icon: "👷", title: "Technicians Directory", subtitle: "Create, approve, suspend, or remove technician accounts." },
   { id: "mgr-repairs", icon: "🔧", title: "Repair Dispatch & Job Orders", subtitle: "Review new requests, approve claims, assign techs, or mark jobs completed." },
   { id: "mgr-partners", icon: "📡", title: "PisoWiFi Partners", subtitle: "Partner revenue share, high-risk thresholds, payouts, analytics, ROI & documents." },
-  { id: "mgr-branches", icon: "📍", title: "Branches & Coverage", subtitle: "Configure active WiFast branches to control regional coverage notices." },
-  { id: "mgr-depts", icon: "🏢", title: "Departments", subtitle: "Organize service categories, 2+ managers, and technicians per department." },
   { id: "mgr-shop", icon: "🛒", title: "Marketplace, Banners & Deliveries", subtitle: "Manage products, clickable promo banners, and online/offline delivery couriers." },
   { id: "mgr-analytics", icon: "📈", title: "Revenue Charts, Links & Beep Sound", subtitle: "Daily/weekly/monthly revenue, editable URLs, notification beep & affiliate payouts." },
   { id: "mgr-alerts", icon: "🔔", title: "Alerts & Desktop Shortcut", subtitle: "Live notifications and desktop quick-launch settings." }
@@ -111,6 +110,7 @@ const mgrUiState = {
   repairSearch: "",
   createJobForCustomerId: null,
   editingBranchId: null,
+  branchPartnerMgrs: new Set(),
   selectedPartnerId: null,
   partnerFilterDeptId: "ALL",
   roiHardwarePesos: 18500,
@@ -1904,26 +1904,45 @@ export function renderStaffAlertsTab(panel, ctx) {
 }
 
 export function renderBranchesTab(panel, ctx) {
+  const isAdmin = ["ADMIN", "CO_ADMIN"].includes(String(ctx.getActorRole() || "").toUpperCase()) || Boolean(ctx.state.roleAuth?.isAdmin);
   const branches = ctx.state.branches || [];
   const editing = mgrUiState.editingBranchId ? branches.find((b) => b.id === mgrUiState.editingBranchId) : null;
+  const activePartnerMgrs = (ctx.state.allManagers || []).filter(
+    (m) => m.status === "ACTIVE" && String(m.managerType || "OPERATIONS").toUpperCase() === "PISOWIFI_PARTNER"
+  );
 
   panel.innerHTML = `
     <form id="mgrBranchForm" class="card">
       <div class="row-between">
-        <h3>${editing ? `Edit Branch (${escapeHtml(editing.name)})` : "➕ Add Active Service Branch"}</h3>
+        <h3>${editing ? `Edit Branch (${escapeHtml(editing.name)})` : "➕ Add Active Service Branch & Area Coverage"}</h3>
         ${editing ? `<button id="brCancelEditBtn" type="button" class="btn btn-outline btn-sm">Cancel Edit</button>` : ""}
       </div>
-      <p class="small muted">Customers booking repairs or ordering products in areas without an active branch receive a "Coming Soon for your area" alert automatically.</p>
+      <p class="small muted">Admin &amp; Co-Admin only: configure active branches, covered cities/areas, and assigned PisoWiFi Partner Managers.</p>
       <div class="form-grid mt-12">
-        <label>Branch Name * <input id="brName" type="text" value="${escapeHtml(editing?.name || "")}" placeholder="WiFast Quezon City Hub" required /></label>
-        <label>City / Area Covered * <input id="brCity" type="text" value="${escapeHtml(editing?.cityArea || "")}" placeholder="Quezon City" required /></label>
+        <label>Branch Name * <input id="brName" type="text" value="${escapeHtml(editing?.name || "")}" placeholder="WiFast Lapu-Lapu Hub" required /></label>
+        <label>City / Coverage Areas (comma-separated) * <input id="brCity" type="text" value="${escapeHtml(Array.isArray(editing?.coverageAreas) && editing.coverageAreas.length ? editing.coverageAreas.join(", ") : editing?.cityArea || "")}" placeholder="Lapu-Lapu City, Mactan, Cordova" required /></label>
         <label>Address <input id="brAddr" type="text" value="${escapeHtml(editing?.address || "")}" placeholder="Commonwealth Ave, QC" /></label>
         <label>Contact Phone <input id="brPhone" type="tel" value="${escapeHtml(editing?.contactPhone || "")}" placeholder="09171234567" /></label>
         <label>Latitude <input id="brLat" type="number" step="0.0001" value="${escapeHtml(editing?.latitude ?? 14.676)}" /></label>
         <label>Longitude <input id="brLng" type="number" step="0.0001" value="${escapeHtml(editing?.longitude ?? 121.0437)}" /></label>
         <label class="row-gap mt-8"><input id="brActive" type="checkbox" ${editing ? (editing.active !== false ? "checked" : "") : "checked"} /> Branch Active for Service</label>
       </div>
-      <button id="brSaveBtn" class="btn btn-primary btn-sm mt-12" type="submit">${editing ? "Update Branch" : "Save Branch"}</button>
+      <div class="mt-12">
+        <div class="small" style="font-weight:600;margin-bottom:6px;">Assigned PisoWiFi Partner Managers (${mgrUiState.branchPartnerMgrs.size})</div>
+        <div class="chip-row">
+          ${
+            activePartnerMgrs.length === 0
+              ? `<span class="small muted">No active PisoWiFi Partner Managers yet.</span>`
+              : activePartnerMgrs
+                  .map((m) => {
+                    const em = String(m.email || "").toLowerCase();
+                    return `<button type="button" class="chip ${mgrUiState.branchPartnerMgrs.has(em) ? "active" : ""}" data-br-pmgr="${escapeHtml(em)}">${escapeHtml(m.displayName || em)}</button>`;
+                  })
+                  .join("")
+          }
+        </div>
+      </div>
+      <button id="brSaveBtn" class="btn btn-primary btn-sm mt-12" type="submit" ${isAdmin ? "" : "disabled"}>${editing ? "Update Branch" : "Save Branch"}</button>
     </form>
 
     <div class="grid-2 mt-12">
@@ -1939,11 +1958,21 @@ export function renderBranchesTab(panel, ctx) {
                 <span class="pill ${b.active !== false ? "pill-success" : "pill-warning"}">${b.active !== false ? "ACTIVE" : "PAUSED"}</span>
               </div>
               <div class="small mt-8">Area: <strong>${escapeHtml(b.cityArea)}</strong></div>
+              ${
+                Array.isArray(b.coverageAreas) && b.coverageAreas.length > 0
+                  ? `<div class="row-gap mt-4">${b.coverageAreas.slice(0, 6).map((area) => `<span class="pill">${escapeHtml(area)}</span>`).join("")}</div>`
+                  : ""
+              }
               <div class="small muted">${escapeHtml(b.address || "")} • ${escapeHtml(b.contactPhone || "No phone")}</div>
-              <div class="row-gap mt-12">
-                <button class="btn btn-outline btn-sm" data-br-edit="${escapeHtml(b.id)}" type="button">Edit</button>
-                <button class="btn btn-danger btn-sm" data-br-del="${escapeHtml(b.id)}" type="button">Delete</button>
-              </div>
+              <div class="small muted mt-4">Partner Managers: <strong>${escapeHtml((b.partnerManagerEmails || []).join(", ") || "None")}</strong></div>
+              ${
+                isAdmin
+                  ? `<div class="row-gap mt-12">
+                      <button class="btn btn-outline btn-sm" data-br-edit="${escapeHtml(b.id)}" type="button">Edit</button>
+                      <button class="btn btn-danger btn-sm" data-br-del="${escapeHtml(b.id)}" type="button">Delete</button>
+                    </div>`
+                  : ""
+              }
             </div>`
               )
               .join("")
@@ -1951,8 +1980,18 @@ export function renderBranchesTab(panel, ctx) {
     </div>
   `;
 
+  panel.querySelectorAll("[data-br-pmgr]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const em = String(btn.dataset.brPmgr || "").toLowerCase();
+      if (!em) return;
+      if (mgrUiState.branchPartnerMgrs.has(em)) mgrUiState.branchPartnerMgrs.delete(em);
+      else mgrUiState.branchPartnerMgrs.add(em);
+      btn.classList.toggle("active", mgrUiState.branchPartnerMgrs.has(em));
+    })
+  );
   panel.querySelector("#brCancelEditBtn")?.addEventListener("click", () => {
     mgrUiState.editingBranchId = null;
+    mgrUiState.branchPartnerMgrs = new Set();
     renderBranchesTab(panel, ctx);
   });
   panel.querySelector("#mgrBranchForm")?.addEventListener("submit", async (ev) => {
@@ -1960,11 +1999,17 @@ export function renderBranchesTab(panel, ctx) {
     const btn = panel.querySelector("#brSaveBtn");
     btn.disabled = true;
     try {
+      const rawAreas = String(panel.querySelector("#brCity").value || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       await saveBranch(
         mgrUiState.editingBranchId,
         {
           name: panel.querySelector("#brName").value,
-          cityArea: panel.querySelector("#brCity").value,
+          cityArea: rawAreas[0] || panel.querySelector("#brCity").value,
+          coverageAreas: rawAreas,
+          partnerManagerEmails: Array.from(mgrUiState.branchPartnerMgrs),
           address: panel.querySelector("#brAddr").value,
           contactPhone: panel.querySelector("#brPhone").value,
           latitude: Number(panel.querySelector("#brLat").value || 14.5995),
@@ -1975,7 +2020,8 @@ export function renderBranchesTab(panel, ctx) {
         ctx.getActorRole()
       );
       mgrUiState.editingBranchId = null;
-      ctx.showToast("Branch saved!");
+      mgrUiState.branchPartnerMgrs = new Set();
+      ctx.showToast("Branch & area coverage saved!");
     } catch (err) {
       ctx.showToast(formatActionableErrorWithNextStep(err), true);
     } finally {
@@ -1984,7 +2030,9 @@ export function renderBranchesTab(panel, ctx) {
   });
   panel.querySelectorAll("[data-br-edit]").forEach((btn) =>
     btn.addEventListener("click", () => {
+      const target = branches.find((b) => b.id === btn.dataset.brEdit);
       mgrUiState.editingBranchId = btn.dataset.brEdit;
+      mgrUiState.branchPartnerMgrs = new Set((target?.partnerManagerEmails || []).map((e) => String(e).toLowerCase()));
       renderBranchesTab(panel, ctx);
     })
   );
@@ -2003,33 +2051,48 @@ export function renderBranchesTab(panel, ctx) {
 }
 
 export function renderPisoWifiPartnersTab(panel, ctx) {
-  const isAdmin = ctx.getActorRole() === "ADMIN" || Boolean(ctx.state.roleAuth?.isAdmin);
+  const actorRoleUpper = String(ctx.getActorRole() || "").toUpperCase();
+  const isAdmin = actorRoleUpper === "ADMIN" || actorRoleUpper === "CO_ADMIN" || Boolean(ctx.state.roleAuth?.isAdmin);
   const myEmail = String(ctx.state.currentUser?.email || "").trim().toLowerCase();
   const partnerDepts = ctx.state.partnerDepartments || [];
+  const branches = ctx.state.branches || [];
+  const partnerManagers = (ctx.state.allManagers || []).filter(
+    (m) => m.status === "ACTIVE" && String(m.managerType || "OPERATIONS").toUpperCase() === "PISOWIFI_PARTNER"
+  );
   const allPartners = ctx.state.pisoWifiPartners || [];
   const salesLogs = ctx.state.partnerSalesLogs || [];
   const payouts = ctx.state.partnerPayouts || [];
   const docs = ctx.state.partnerDocuments || [];
   const users = ctx.state.allUsers || [];
 
-  const myManagedDeptIds = new Set(
-    partnerDepts
-      .filter((d) => Array.isArray(d.managerEmails) && d.managerEmails.some((e) => String(e).trim().toLowerCase() === myEmail))
-      .map((d) => d.id)
+  const myManagedDepts = partnerDepts.filter((d) =>
+    Array.isArray(d.managerEmails) && d.managerEmails.some((e) => String(e).trim().toLowerCase() === myEmail)
   );
-  const scopedPartners = allPartners.filter((p) => {
-    if (!isAdmin && myManagedDeptIds.size > 0 && p.departmentId && !myManagedDeptIds.has(p.departmentId)) {
-      return false;
-    }
+  const myAssignedBranches = branches.filter(
+    (b) =>
+      Array.isArray(b.partnerManagerEmails) &&
+      b.partnerManagerEmails.some((e) => String(e).trim().toLowerCase() === myEmail)
+  );
+  const ownerScopedPartners = filterPartnersForPartnerManager({
+    managerEmail: myEmail,
+    isAdmin,
+    partners: allPartners,
+    partnerDepartments: partnerDepts,
+    branches
+  });
+  const scopedPartners = ownerScopedPartners.filter((p) => {
     if (mgrUiState.partnerFilterDeptId !== "ALL" && (p.departmentId || "") !== mgrUiState.partnerFilterDeptId) {
       return false;
     }
     return true;
   });
+  const scopedPartnerIds = new Set(scopedPartners.map((p) => p.id));
 
   const selectedPartner =
     scopedPartners.find((p) => p.id === mgrUiState.selectedPartnerId) || scopedPartners[0] || null;
-  const analytics = buildPartnerRevenueAnalytics(scopedPartners, salesLogs, payouts);
+  const scopedSalesLogsAll = salesLogs.filter((l) => scopedPartnerIds.has(l.partnerId));
+  const scopedPayoutsAll = payouts.filter((p) => scopedPartnerIds.has(p.partnerId));
+  const analytics = buildPartnerRevenueAnalytics(scopedPartners, scopedSalesLogsAll, scopedPayoutsAll);
   const roi = computeRoiBreakEven({
     hardwareCostPesos: mgrUiState.roiHardwarePesos,
     monthlyGrossRevPesos: mgrUiState.roiMonthlyRevPesos,
@@ -2096,7 +2159,7 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
                       return `
                     <tr style="border-bottom:1px solid rgba(148,163,184,0.12);">
                       <td style="padding:8px;" class="mono"><strong>${escapeHtml(p.partnerCode)}</strong><div class="small muted">${escapeHtml(tier)}</div></td>
-                      <td style="padding:8px;"><strong>${escapeHtml(p.ownerName)}</strong><div class="small muted">${escapeHtml(p.cityArea || "")}</div></td>
+                      <td style="padding:8px;"><strong>${escapeHtml(p.ownerName)}</strong><div class="small muted">${escapeHtml(p.cityArea || "")}${p.branchName ? ` • 📍 ${escapeHtml(p.branchName)}` : ""}${p.assignedManagerEmail ? ` • Mgr: ${escapeHtml(p.assignedManagerName || p.assignedManagerEmail)}` : ""}</div></td>
                       <td style="padding:8px;">${escapeHtml(formatCentavos(p.totalSalesCentavos || 0))}</td>
                       <td style="padding:8px;">${escapeHtml(Number(p.sharePercent || 60))}%</td>
                       <td style="padding:8px;">${escapeHtml(formatCentavos(p.totalEarnedShareCentavos || 0))}</td>
@@ -2165,25 +2228,43 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
             </select>
           </label>
           <label>City / Area * <input id="ptCity" type="text" placeholder="Quezon City" required /></label>
-          <label>Department
-            <select id="ptNewDept">
-              <option value="">Unassigned</option>
-              ${partnerDepts.map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`).join("")}
-            </select>
-          </label>
+          ${
+            isAdmin
+              ? `<label>Department
+                  <select id="ptNewDept">
+                    <option value="">Auto-Match by Area</option>
+                    ${partnerDepts.map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`).join("")}
+                  </select>
+                </label>`
+              : ""
+          }
           <label>Share % <input id="ptShare" type="number" min="5" max="95" value="60" /></label>
         </div>
         <button id="ptCreateBtn" class="btn btn-primary btn-sm mt-12" type="submit">Activate PisoWiFi Partner</button>
       </form>
 
-      <form id="ptDeptForm" class="card">
-        <h3>🏢 Partner Departments (Manager Scoping)</h3>
-        <div class="form-grid mt-8">
-          <label>Department Name * <input id="ptDeptName" type="text" placeholder="NCR North Partners" required /></label>
-          <label>Manager Emails (comma-separated) <input id="ptDeptMgrs" type="text" placeholder="mgr1@wifast.ph, mgr2@wifast.ph" /></label>
-        </div>
-        <button id="ptSaveDeptBtn" class="btn btn-outline btn-sm mt-12" type="submit">Save Partner Department</button>
-      </form>
+      ${
+        isAdmin
+          ? `<form id="ptDeptForm" class="card">
+              <h3>🏢 Partner Departments &amp; Area Coverage (Admin Only)</h3>
+              <div class="form-grid mt-8">
+                <label>Department Name * <input id="ptDeptName" type="text" placeholder="NCR North Partners" required /></label>
+                <label>Manager Emails (comma-separated) <input id="ptDeptMgrs" type="text" placeholder="mgr1@wifast.ph, mgr2@wifast.ph" /></label>
+              </div>
+              <button id="ptSaveDeptBtn" class="btn btn-outline btn-sm mt-12" type="submit">Save Partner Department</button>
+            </form>`
+          : `<div class="card">
+              <h3>📍 Assigned Area Coverage &amp; Branches</h3>
+              <p class="small muted mt-4">Departments and area coverage are managed by Admin / Co-Admin. Partners in these areas belong to you.</p>
+              <div class="mt-8 small">
+                ${
+                  myAssignedBranches.length === 0 && myManagedDepts.length === 0
+                    ? `<div class="muted">No branches or partner departments assigned to ${escapeHtml(myEmail)} yet.</div>`
+                    : `${myAssignedBranches.map((b) => `<div class="card-inset mt-4"><strong>📍 ${escapeHtml(b.name)}</strong><div class="muted">${escapeHtml((b.coverageAreas || [b.cityArea]).filter(Boolean).join(", "))}</div></div>`).join("")}${myManagedDepts.map((d) => `<div class="card-inset mt-4"><strong>🏢 ${escapeHtml(d.name)}</strong></div>`).join("")}`
+                }
+              </div>
+            </div>`
+      }
     </div>
 
     <div class="grid-2 mt-12">
@@ -2252,7 +2333,12 @@ export function renderPisoWifiPartnersTab(panel, ctx) {
           ownerEmail: owner.email || "",
           ownerName: owner.displayName || owner.email || "Partner",
           cityArea: panel.querySelector("#ptCity").value,
-          departmentId: panel.querySelector("#ptNewDept").value,
+          departmentId: isAdmin ? panel.querySelector("#ptNewDept")?.value || "" : "",
+          assignedManagerEmail: !isAdmin ? myEmail : "",
+          assignedManagerName: !isAdmin ? ctx.getActorName() : "",
+          partnerDepartments: partnerDepts,
+          branches,
+          partnerManagers,
           sharePercent: Number(panel.querySelector("#ptShare").value || 60)
         },
         ctx.getActorName(),
@@ -2392,12 +2478,6 @@ export function renderManagerTab(panel, tabId, ctx) {
       break;
     case "mgr-partners":
       renderPisoWifiPartnersTab(panel, ctx);
-      break;
-    case "mgr-branches":
-      renderBranchesTab(panel, ctx);
-      break;
-    case "mgr-depts":
-      renderDepartmentsTab(panel, ctx);
       break;
     case "mgr-shop":
       renderShopManagementTab(panel, ctx);

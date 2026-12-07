@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Engineering
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HomeRepairService
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
@@ -29,6 +30,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -46,6 +50,7 @@ import com.example.ui.admin.AdminWorkspace
 import com.example.ui.ai.WiFastAiAssistantDialog
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.PostSignInRolePickerScreen
+import com.example.ui.collector.PartnerCollectorWorkspace
 import com.example.ui.components.PermissionPreferences
 import com.example.ui.components.PermissionsOnboardingDialog
 import com.example.ui.customer.CustomerWorkspace
@@ -58,12 +63,18 @@ import com.example.ui.technician.TechnicianWorkspace
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemePreferences
 import com.example.ui.theme.WiFastTheme
+import com.example.util.AppTranslations
+import com.example.util.HeaderLanguageSwitcher
+import com.example.util.LanguagePreferences
+import com.example.util.LocalAppLanguage
+import com.example.util.LocalAppStrings
 import com.example.util.configureAppCheck
 import com.example.viewmodel.MarketplaceViewModel
 import com.example.viewmodel.WorkspaceMode
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private var deepLinkRefState = mutableStateOf("")
@@ -82,8 +93,16 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
             }
+            val appLanguage by remember(this) { LanguagePreferences.observeLanguage(this) }
+                .collectAsStateWithLifecycle()
+            val appStrings = remember(appLanguage) { AppTranslations.forLanguage(appLanguage) }
             WiFastTheme(darkTheme = useDarkTheme) {
-                WiFastAppRoot(deepLinkRefCode = deepLinkRefState.value)
+                CompositionLocalProvider(
+                    LocalAppLanguage provides appLanguage,
+                    LocalAppStrings provides appStrings
+                ) {
+                    WiFastAppRoot(deepLinkRefCode = deepLinkRefState.value)
+                }
             }
         }
     }
@@ -187,7 +206,9 @@ private fun WiFastAppRoot(deepLinkRefCode: String = "") {
             val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
             val isManager by viewModel.isManager.collectAsStateWithLifecycle()
             val isPartnerManager by viewModel.isPartnerManager.collectAsStateWithLifecycle()
+            val isPartnerCollector by viewModel.isPartnerCollector.collectAsStateWithLifecycle()
             val myManagerRecord by viewModel.myManagerRecord.collectAsStateWithLifecycle()
+            val myCollectorRecord by viewModel.myCollectorRecord.collectAsStateWithLifecycle()
             val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
             if (needsRoleSelection) {
@@ -212,12 +233,18 @@ private fun WiFastAppRoot(deepLinkRefCode: String = "") {
                     myManagerRecord = myManagerRecord,
                     onApplyManager = { name, phone, notes ->
                         viewModel.applyAsManagerFromPicker(name, phone, notes)
+                    },
+                    isPartnerCollector = isPartnerCollector,
+                    myCollectorRecord = myCollectorRecord,
+                    onSelectCollectorWorkspace = {
+                        viewModel.setWorkspaceMode(WorkspaceMode.PARTNER_COLLECTOR)
                     }
                 )
             } else {
                 WiFastMainShell(
                     viewModel = viewModel,
                     onSignOut = {
+                        viewModel.markVisitorOffline()
                         SignInRolePreferences.setNeedsPostSignInRolePick(appContext, false)
                         signOutUser(
                             credentialManager = credentialManager,
@@ -243,6 +270,8 @@ private fun WiFastMainShell(
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val isManager by viewModel.isManager.collectAsStateWithLifecycle()
     val isPartnerManager by viewModel.isPartnerManager.collectAsStateWithLifecycle()
+    val isPartnerCollector by viewModel.isPartnerCollector.collectAsStateWithLifecycle()
+    val myCollectorRecord by viewModel.myCollectorRecord.collectAsStateWithLifecycle()
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val platformSettings by viewModel.platformSettings.collectAsStateWithLifecycle()
     val repairCategories by viewModel.repairCategories.collectAsStateWithLifecycle()
@@ -302,6 +331,10 @@ private fun WiFastMainShell(
     val partnerDepartments by viewModel.partnerDepartments.collectAsStateWithLifecycle()
     val myPartnerSalesLogs by viewModel.myPartnerSalesLogs.collectAsStateWithLifecycle()
     val myPartnerPayouts by viewModel.myPartnerPayouts.collectAsStateWithLifecycle()
+    val partnerCollectors by viewModel.partnerCollectors.collectAsStateWithLifecycle()
+    val allPartnerCollections by viewModel.allPartnerCollections.collectAsStateWithLifecycle()
+    val myPartnerCollections by viewModel.myPartnerCollections.collectAsStateWithLifecycle()
+    val visitorSessions by viewModel.visitorSessions.collectAsStateWithLifecycle()
 
     val selectedJob by viewModel.selectedJob.collectAsStateWithLifecycle()
     val assignedTechnician by viewModel.assignedTechnicianProfile.collectAsStateWithLifecycle()
@@ -415,6 +448,64 @@ private fun WiFastMainShell(
         val useNavigationRail = maxWidth >= 600.dp
         val activeDisplayName = userProfile?.displayName?.ifBlank { viewModel.currentUserName }
             ?: viewModel.currentUserName
+        val appLanguage = LocalAppLanguage.current
+        val strings = LocalAppStrings.current
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val currentSurface = when {
+            selectedJobId != null -> "JOB_DETAIL"
+            mainTab == 1 -> "ALERTS"
+            else -> when (workspaceMode) {
+                WorkspaceMode.ADMIN -> "ADMIN_DASHBOARD"
+                WorkspaceMode.MANAGER -> "MANAGER_WORKSPACE"
+                WorkspaceMode.PARTNER_MANAGER -> "PARTNER_MANAGER_WORKSPACE"
+                WorkspaceMode.PARTNER_COLLECTOR -> "PARTNER_COLLECTOR_WORKSPACE"
+                WorkspaceMode.TECHNICIAN -> "TECHNICIAN_WORKSPACE"
+                WorkspaceMode.CUSTOMER -> "CUSTOMER_WORKSPACE"
+            }
+        }
+        val currentTabLabel = if (selectedJobId != null) {
+            "Repair Order"
+        } else if (mainTab == 1) {
+            "Alerts & FAQ"
+        } else {
+            workspaceMode.title
+        }
+
+        DisposableEffect(lifecycleOwner, currentSurface, currentTabLabel, appLanguage.code) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> viewModel.updateVisitorPresence(
+                        surface = currentSurface,
+                        activeTab = currentTabLabel,
+                        status = "ONLINE",
+                        language = appLanguage.code
+                    )
+                    Lifecycle.Event.ON_STOP -> viewModel.updateVisitorPresence(
+                        surface = currentSurface,
+                        activeTab = currentTabLabel,
+                        status = "IDLE",
+                        language = appLanguage.code
+                    )
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+
+        LaunchedEffect(currentSurface, currentTabLabel, appLanguage.code, isAdmin, isManager, isPartnerManager, isPartnerCollector) {
+            while (true) {
+                viewModel.updateVisitorPresence(
+                    surface = currentSurface,
+                    activeTab = currentTabLabel,
+                    status = "ONLINE",
+                    language = appLanguage.code
+                )
+                delay(25_000L)
+            }
+        }
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
@@ -424,7 +515,7 @@ private fun WiFastMainShell(
                     title = {
                         Column {
                             Text(
-                                text = "WiFast Repair Hub",
+                                text = strings.appTitle,
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -440,6 +531,10 @@ private fun WiFastMainShell(
                         }
                     },
                     actions = {
+                        HeaderLanguageSwitcher(
+                            currentLanguage = appLanguage,
+                            onSelectLanguage = { LanguagePreferences.setLanguage(context, it) }
+                        )
                         IconButton(
                             onClick = { showAiAssistantDialog = true },
                             modifier = Modifier.testTag("open_ai_assistant_button")
@@ -454,7 +549,7 @@ private fun WiFastMainShell(
                             onClick = { viewModel.reopenRolePicker() },
                             modifier = Modifier.testTag("switch_role_picker_button")
                         ) {
-                            Text("Role")
+                            Text(strings.roleButton)
                         }
                         IconButton(
                             onClick = onSignOut,
@@ -462,7 +557,7 @@ private fun WiFastMainShell(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = "Sign out"
+                                contentDescription = strings.signOut
                             )
                         }
                     },
@@ -480,7 +575,7 @@ private fun WiFastMainShell(
                             icon = {
                                 Icon(
                                     imageVector = Icons.Filled.HomeRepairService,
-                                    contentDescription = "Workspace"
+                                    contentDescription = strings.workspaceTab
                                 )
                             },
                             label = { Text(workspaceMode.title) },
@@ -499,11 +594,11 @@ private fun WiFastMainShell(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Notifications,
-                                        contentDescription = "Alerts"
+                                        contentDescription = strings.alertsTab
                                     )
                                 }
                             },
-                            label = { Text("Alerts") },
+                            label = { Text(strings.alertsTab) },
                             modifier = Modifier.testTag("nav_alerts")
                         )
                     }
@@ -523,7 +618,7 @@ private fun WiFastMainShell(
                             icon = {
                                 Icon(
                                     imageVector = Icons.Filled.HomeRepairService,
-                                    contentDescription = "Workspace"
+                                    contentDescription = strings.workspaceTab
                                 )
                             },
                             label = { Text(workspaceMode.title) },
@@ -542,11 +637,11 @@ private fun WiFastMainShell(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Notifications,
-                                        contentDescription = "Alerts"
+                                        contentDescription = strings.alertsTab
                                     )
                                 }
                             },
-                            label = { Text("Alerts") },
+                            label = { Text(strings.alertsTab) },
                             modifier = Modifier.testTag("nav_rail_alerts")
                         )
                     }
@@ -558,12 +653,13 @@ private fun WiFastMainShell(
                         .fillMaxSize()
                 ) {
                     if (mainTab == 0) {
-                        if (isAdmin || isManager || isPartnerManager) {
+                        if (isAdmin || isManager || isPartnerManager || isPartnerCollector) {
                             RoleSwitcherBar(
                                 currentMode = workspaceMode,
                                 isAdmin = isAdmin,
                                 isManager = isManager,
                                 isPartnerManager = isPartnerManager,
+                                isPartnerCollector = isPartnerCollector,
                                 onSelectMode = { viewModel.setWorkspaceMode(it) }
                             )
                         }
@@ -595,6 +691,7 @@ private fun WiFastMainShell(
                                 myPartner = myPisoWifiPartners.firstOrNull(),
                                 partnerSalesLogs = myPartnerSalesLogs,
                                 partnerPayouts = myPartnerPayouts,
+                                partnerCollections = myPartnerCollections,
                                 modifier = Modifier.weight(1f)
                             )
                             WorkspaceMode.TECHNICIAN -> TechnicianWorkspace(
@@ -672,6 +769,7 @@ private fun WiFastMainShell(
                                         myPartner = myPisoWifiPartners.firstOrNull(),
                                         partnerSalesLogs = myPartnerSalesLogs,
                                         partnerPayouts = myPartnerPayouts,
+                                        partnerCollections = myPartnerCollections,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -706,10 +804,18 @@ private fun WiFastMainShell(
                                                 notes = notes
                                             )
                                         },
-                                        onRecordSale = { partner, amountCentavos, description, activeUsers ->
-                                            viewModel.recordPartnerSale(partner, amountCentavos, description, activeUsers)
+                                        onRecordSale = { partner, amountCentavos, description, activeUsers, billsCentavos, shareOverride, logDateMillis ->
+                                            viewModel.recordPartnerSale(
+                                                partner = partner,
+                                                amountCentavos = amountCentavos,
+                                                description = description,
+                                                activeUsersCount = activeUsers,
+                                                billsCentavos = billsCentavos,
+                                                sharePercentOverride = shareOverride,
+                                                logDateMillis = logDateMillis
+                                            )
                                         },
-                                        onUpdateFinancialConfig = { partner, sharePercent, baseFee, paymentCycle, riskThreshold, milestone, minRating, status, deptId ->
+                                        onUpdateFinancialConfig = { partner, sharePercent, baseFee, paymentCycle, riskThreshold, milestone, minRating, status, deptId, effectiveDateMillis ->
                                             viewModel.updatePartnerFinancialConfig(
                                                 partner = partner,
                                                 sharePercent = sharePercent,
@@ -719,11 +825,19 @@ private fun WiFastMainShell(
                                                 payoutMilestoneCentavos = milestone,
                                                 minRatingForAutoPayout = minRating,
                                                 status = status,
-                                                departmentId = deptId
+                                                departmentId = deptId,
+                                                effectiveDateMillis = effectiveDateMillis
                                             )
                                         },
-                                        onProcessPayout = { partner, amountCentavos, method, referenceNumber, notes ->
-                                            viewModel.processPartnerPayout(partner, amountCentavos, method, referenceNumber, notes)
+                                        onProcessPayout = { partner, amountCentavos, method, referenceNumber, notes, paidAtMillis ->
+                                            viewModel.processPartnerPayout(
+                                                partner = partner,
+                                                amountCentavos = amountCentavos,
+                                                method = method,
+                                                referenceNumber = referenceNumber,
+                                                notes = notes,
+                                                paidAtMillis = paidAtMillis
+                                            )
                                         },
                                         onSavePartnerDepartment = { deptId, name, description, managerEmails, active ->
                                             viewModel.savePartnerDepartment(deptId, name, description, managerEmails, active)
@@ -731,6 +845,93 @@ private fun WiFastMainShell(
                                         onUploadManagerPhoto = { photo -> viewModel.updateMyManagerPhoto(photo) },
                                         onSaveManagerPhone = { phone ->
                                             viewModel.updateMyManagerProfile(phone, myManagerRecord?.photoBase64 ?: "")
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        collectors = partnerCollectors,
+                                        collections = allPartnerCollections,
+                                        currentManagerEmail = viewModel.currentUserEmail,
+                                        onSaveCollector = { email, name, phone, slot, deptId, status, notes ->
+                                            viewModel.savePartnerCollector(email, name, phone, slot, deptId, status, notes)
+                                        },
+                                        onDeleteCollector = { collector ->
+                                            viewModel.deletePartnerCollector(collector)
+                                        },
+                                        onScheduleCollection = { partner, collector, scheduledMillis, notes ->
+                                            viewModel.schedulePartnerCollection(partner, collector, scheduledMillis, notes)
+                                        },
+                                        onResetManagerHistory = { scopedPartners, resetCounters ->
+                                            viewModel.resetManagerPartnerHistory(scopedPartners, resetCounters)
+                                        },
+                                        isAdmin = isAdmin,
+                                        onAdminReviewCollector = { collector, newStatus ->
+                                            viewModel.adminReviewPartnerCollector(collector, newStatus)
+                                        },
+                                        onProcessPayoutWithGross = { partner, amountCentavos, method, referenceNumber, notes, paidAtMillis, grossSalesCentavos ->
+                                            viewModel.processPartnerPayout(
+                                                partner = partner,
+                                                amountCentavos = amountCentavos,
+                                                method = method,
+                                                referenceNumber = referenceNumber,
+                                                notes = notes,
+                                                paidAtMillis = paidAtMillis,
+                                                grossSalesCentavos = grossSalesCentavos
+                                            )
+                                        },
+                                        branches = branches
+                                    )
+                                } else {
+                                    CustomerWorkspace(
+                                        viewModel = viewModel,
+                                        jobsState = customerJobs,
+                                        payments = customerPayments,
+                                        approvedTechnicians = approvedTechs,
+                                        userProfile = userProfile,
+                                        isBusy = isBusy,
+                                        onOpenJob = { viewModel.selectJob(it) },
+                                        selectedDirectoryTech = selectedDirectoryTech,
+                                        selectedDirectoryTechReviews = selectedDirectoryTechReviews,
+                                        onSelectDirectoryTech = { viewModel.selectDirectoryTechnician(it?.techId) },
+                                        categories = activeCategoryItems,
+                                        platformSettings = platformSettings,
+                                        products = allProducts,
+                                        customerProductOrders = customerProductOrders,
+                                        departments = departments,
+                                        affiliateReferrals = myAffiliateReferrals,
+                                        myAffiliateCode = myAffiliateCode,
+                                        myAffiliateLink = myAffiliateLink,
+                                        pendingReferralCode = pendingReferralCode,
+                                        myAffiliateProfile = myAffiliateProfile,
+                                        myAffiliatePayoutRequests = myAffiliatePayoutRequests,
+                                        banners = activeBanners,
+                                        productReviews = productReviews,
+                                        myPartner = myPisoWifiPartners.firstOrNull(),
+                                        partnerSalesLogs = myPartnerSalesLogs,
+                                        partnerPayouts = myPartnerPayouts,
+                                        partnerCollections = myPartnerCollections,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            WorkspaceMode.PARTNER_COLLECTOR -> {
+                                if (isAdmin || isPartnerCollector) {
+                                    PartnerCollectorWorkspace(
+                                        partners = allPisoWifiPartners,
+                                        collections = allPartnerCollections,
+                                        myCollectorRecord = myCollectorRecord,
+                                        currentUserName = activeDisplayName,
+                                        currentUserEmail = viewModel.currentUserEmail,
+                                        isBusy = isBusy,
+                                        onSubmitCollectionReport = { partner, scheduleRec, schedMs, colMs, grossC, billsC, sharePct, notes ->
+                                            viewModel.submitCollectorCollectionReport(
+                                                partner = partner,
+                                                scheduleRecord = scheduleRec,
+                                                scheduledDateMillis = schedMs,
+                                                collectedDateMillis = colMs,
+                                                grossSalesCentavos = grossC,
+                                                billsCentavos = billsC,
+                                                sharePercentOverride = sharePct,
+                                                notes = notes
+                                            )
                                         },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -762,6 +963,7 @@ private fun WiFastMainShell(
                                         myPartner = myPisoWifiPartners.firstOrNull(),
                                         partnerSalesLogs = myPartnerSalesLogs,
                                         partnerPayouts = myPartnerPayouts,
+                                        partnerCollections = myPartnerCollections,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -788,6 +990,18 @@ private fun WiFastMainShell(
                                         productOrders = allProductOrders,
                                         affiliateReferrals = allAffiliateReferrals,
                                         banners = marketplaceBanners,
+                                        partnerCollectors = partnerCollectors,
+                                        onReviewPartnerCollector = { collector, newStatus ->
+                                            viewModel.adminReviewPartnerCollector(collector, newStatus)
+                                        },
+                                        onDeletePartnerCollector = { collector ->
+                                            viewModel.deletePartnerCollector(collector)
+                                        },
+                                        branches = branches,
+                                        pisoWifiPartners = allPisoWifiPartners,
+                                        partnerDepartments = partnerDepartments,
+                                        visitorSessions = visitorSessions,
+                                        onClearOfflineVisitors = { viewModel.adminClearOfflineVisitors() },
                                         modifier = Modifier.weight(1f)
                                     )
                                 } else {
@@ -818,6 +1032,7 @@ private fun WiFastMainShell(
                                         myPartner = myPisoWifiPartners.firstOrNull(),
                                         partnerSalesLogs = myPartnerSalesLogs,
                                         partnerPayouts = myPartnerPayouts,
+                                        partnerCollections = myPartnerCollections,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -878,6 +1093,7 @@ private fun RoleSwitcherBar(
     isAdmin: Boolean,
     isManager: Boolean,
     isPartnerManager: Boolean = false,
+    isPartnerCollector: Boolean = false,
     onSelectMode: (WorkspaceMode) -> Unit
 ) {
     Surface(
@@ -947,6 +1163,21 @@ private fun RoleSwitcherBar(
                         )
                     },
                     modifier = Modifier.testTag("role_switch_partner_manager")
+                )
+            }
+            if (isAdmin || isPartnerCollector) {
+                FilterChip(
+                    selected = currentMode == WorkspaceMode.PARTNER_COLLECTOR,
+                    onClick = { onSelectMode(WorkspaceMode.PARTNER_COLLECTOR) },
+                    label = { Text("Collector") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Groups,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("role_switch_collector")
                 )
             }
             if (isAdmin) {

@@ -19,6 +19,7 @@ import com.example.ui.components.*
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.WiFastEmerald
 import com.example.util.CurrencyFormatter
+import com.example.util.LocalAppStrings
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -39,8 +40,30 @@ fun CustomerPisoWifiPartnerScreen(
     ) -> Unit,
     onAcceptAgreement: (String) -> Unit,
     onRegisterMachineQr: (PisoWifiPartner, String, String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    collections: List<PartnerCollectionRecord> = emptyList(),
+    onResetHistory: (partnerId: String) -> Unit = {}
 ) {
+    val strings = LocalAppStrings.current
+    var showResetHistoryDialog by remember { mutableStateOf(false) }
+
+    val unifiedHistory = remember(
+        salesLogs,
+        payouts,
+        collections,
+        myPartner?.customerHistoryResetAtMillis
+    ) {
+        PisoWifiPartnerHelper.buildUnifiedPartnerHistory(
+            salesLogs = salesLogs,
+            payouts = payouts,
+            collections = collections,
+            resetAtMillis = myPartner?.customerHistoryResetAtMillis ?: 0L
+        )
+    }
+    val (totalGrossHistoryC, totalSharedHistoryC) = remember(unifiedHistory) {
+        PisoWifiPartnerHelper.summarizeHistoryTotals(unifiedHistory)
+    }
+
     // Application form state
     var applyCity by remember(defaultCity) { mutableStateOf(defaultCity) }
     var applyMachines by remember { mutableStateOf("1") }
@@ -90,6 +113,37 @@ fun CustomerPisoWifiPartnerScreen(
         )
     }
 
+    if (showResetHistoryDialog && myPartner != null) {
+        AlertDialog(
+            onDismissRequest = { showResetHistoryDialog = false },
+            title = { Text("Reset Partner History?") },
+            text = {
+                Text(
+                    "This hides past share logs, coin collections, rate updates, and payouts from your Customer Partner History view. New entries after this reset will continue to appear."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onResetHistory(myPartner.id)
+                        showResetHistoryDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cust_confirm_reset_partner_history_button")
+                ) {
+                    Text("Reset History")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetHistoryDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -117,12 +171,12 @@ fun CustomerPisoWifiPartnerScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "PisoWiFi Partner Hub",
+                                text = strings.partnerHubTitle,
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Track vending revenue share, calculate ROI, and generate downloadable PNG maintenance QR stickers.",
+                                text = strings.partnerHubSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -249,6 +303,28 @@ fun CustomerPisoWifiPartnerScreen(
                     "SUSPENDED" -> BadgeTone.DANGER
                     else -> BadgeTone.WARNING
                 }
+                val latestEntry = unifiedHistory.firstOrNull {
+                    it.kind == "COLLECTION" || it.kind == "SALES_LOG" || it.kind == "PAYOUT"
+                }
+                val usePartnerLatestField = myPartner.lastShareDateMillis > 0L &&
+                    (myPartner.customerHistoryResetAtMillis <= 0L ||
+                        myPartner.lastShareDateMillis > myPartner.customerHistoryResetAtMillis)
+                val latestAmountC = when {
+                    latestEntry != null -> latestEntry.shareEarnedCentavos
+                    usePartnerLatestField -> myPartner.lastShareAmountCentavos
+                    else -> 0L
+                }
+                val latestPercent = when {
+                    latestEntry != null && latestEntry.sharePercent > 0.0 -> latestEntry.sharePercent
+                    usePartnerLatestField && myPartner.lastSharePercent > 0.0 -> myPartner.lastSharePercent
+                    else -> myPartner.sharePercent
+                }
+                val latestDateMs = when {
+                    latestEntry != null -> latestEntry.dateMillis
+                    usePartnerLatestField -> myPartner.lastShareDateMillis
+                    else -> 0L
+                }
+
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = CardDefaults.outlinedCardBorder(),
@@ -280,18 +356,66 @@ fun CustomerPisoWifiPartnerScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             StatMetricCard(
-                                title = "Gross Sales",
+                                title = strings.grossSalesLabel,
                                 value = CurrencyFormatter.formatCentavos(myPartner.totalSalesCentavos),
                                 icon = Icons.Filled.Payments,
                                 modifier = Modifier.weight(1f)
                             )
                             StatMetricCard(
-                                title = "Your Net Share",
+                                title = strings.yourNetShareLabel,
                                 value = CurrencyFormatter.formatCentavos(myPartner.totalShareCentavos),
                                 icon = Icons.Filled.Savings,
                                 accentColor = WiFastEmerald,
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("partner_latest_share_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = strings.latestShareRateTitle,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (latestDateMs > 0L) {
+                                            "${CurrencyFormatter.formatCentavos(latestAmountC)} (${latestPercent.toInt()}%)"
+                                        } else {
+                                            "Active Rate: ${myPartner.sharePercent.toInt()}%"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMono),
+                                        fontWeight = FontWeight.Bold,
+                                        color = WiFastEmerald
+                                    )
+                                    Text(
+                                        text = if (latestDateMs > 0L) {
+                                            "Date: ${PisoWifiPartnerHelper.formatShortDate(latestDateMs)}"
+                                        } else {
+                                            "No share logged yet"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = "Pending Balance: ${CurrencyFormatter.formatCentavos(myPartner.liabilityBalanceCentavos)} • Paid Out: ${CurrencyFormatter.formatCentavos(myPartner.totalPaidOutCentavos)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         if (!myPartner.agreementAccepted) {
                             OutlinedButton(
@@ -463,82 +587,151 @@ fun CustomerPisoWifiPartnerScreen(
             }
         }
 
-        if (salesLogs.isNotEmpty()) {
+        if (myPartner != null) {
             item {
-                Text(
-                    text = "Recent Partner Sales Logs (${salesLogs.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            items(salesLogs.take(10), key = { it.id }) { log ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = CardDefaults.outlinedCardBorder()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
+                    Text(
+                        text = "${strings.partnerHistoryTitle} (${unifiedHistory.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = { showResetHistoryDialog = true },
+                        enabled = !isBusy && unifiedHistory.isNotEmpty(),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .heightIn(min = 48.dp)
+                            .testTag("cust_reset_partner_history_button")
                     ) {
-                        Column {
-                            Text(
-                                text = "Gross: ${CurrencyFormatter.formatCentavos(log.grossSalesCentavos)}",
-                                style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMono)
-                            )
-                            Text(
-                                text = CurrencyFormatter.formatShortDate(log.createdAt),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        GenericStatusBadge(
-                            label = "+${CurrencyFormatter.formatCentavos(log.shareEarnedCentavos)} share",
-                            tone = BadgeTone.SUCCESS
+                        Icon(
+                            Icons.Filled.DeleteSweep,
+                            contentDescription = strings.resetHistory,
+                            modifier = Modifier.size(16.dp)
                         )
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.resetHistory)
                     }
                 }
             }
-        }
 
-        if (payouts.isNotEmpty()) {
             item {
-                Text(
-                    text = "Partner Payout History (${payouts.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            items(payouts.take(10), key = { it.id }) { payout ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = CardDefaults.outlinedCardBorder()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cust_partner_history_totals"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    StatMetricCard(
+                        title = strings.totalGrossAmountLabel,
+                        value = CurrencyFormatter.formatCentavos(totalGrossHistoryC),
+                        icon = Icons.Filled.Payments,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatMetricCard(
+                        title = strings.totalAmountSharedLabel,
+                        value = CurrencyFormatter.formatCentavos(totalSharedHistoryC),
+                        icon = Icons.Filled.Savings,
+                        accentColor = WiFastEmerald,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            if (unifiedHistory.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        title = strings.noPartnerHistoryTitle,
+                        subtitle = strings.noPartnerHistorySub
+                    )
+                }
+            } else {
+                items(unifiedHistory, key = { it.id }) { entry ->
+                    val badgeTone = when (entry.kind) {
+                        "COLLECTION", "SALES_LOG" -> BadgeTone.SUCCESS
+                        "RATE_UPDATE" -> BadgeTone.INFO
+                        else -> BadgeTone.WARNING
+                    }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = CardDefaults.outlinedCardBorder()
                     ) {
-                        Column {
-                            Text(
-                                text = "${CurrencyFormatter.formatCentavos(payout.amountCentavos)} via ${payout.method}",
-                                style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMono)
-                            )
-                            if (payout.referenceNumber.isNotBlank()) {
-                                Text("Ref: ${payout.referenceNumber}", style = MaterialTheme.typography.labelSmall)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                GenericStatusBadge(label = entry.label, tone = badgeTone)
+                                Text(
+                                    text = PisoWifiPartnerHelper.formatShortDate(entry.dateMillis),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (entry.kind == "RATE_UPDATE") {
+                                Text(
+                                    text = "Updated Share Rate: ${entry.sharePercent.toInt()}%",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMono),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${strings.grossAmountField}: ${CurrencyFormatter.formatCentavos(entry.grossSalesCentavos)}" +
+                                                if (entry.billsCentavos > 0L) " • ${strings.billsField}: ${CurrencyFormatter.formatCentavos(entry.billsCentavos)}" else "",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono)
+                                        )
+                                        Text(
+                                            text = "${strings.sharePctField}: ${entry.sharePercent.toInt()}%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = strings.amountSharedField,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = CurrencyFormatter.formatCentavos(entry.shareEarnedCentavos),
+                                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMono),
+                                            fontWeight = FontWeight.Bold,
+                                            color = WiFastEmerald
+                                        )
+                                    }
+                                }
+                            }
+                            val meta = listOfNotNull(
+                                entry.notes.takeIf { it.isNotBlank() },
+                                entry.actorName.takeIf { it.isNotBlank() }?.let { "By $it" }
+                            ).joinToString(" • ")
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
-                        GenericStatusBadge(
-                            label = payout.status,
-                            tone = if (payout.status == "PAID") BadgeTone.SUCCESS else BadgeTone.INFO
-                        )
                     }
                 }
             }
         }
     }
 }
+

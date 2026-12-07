@@ -1640,13 +1640,17 @@ test("Product marketplace: manager creates/edits products, customer orders with 
   await assertSucceeds(mgrDb.collection("products").doc("prod_1").delete());
 });
 
-test("Customer batch job+GPS+photo creation succeeds, manager reviews/assigns/approves claims, tech toggles online, and departments CRUD works", async () => {
+test("Customer batch job+GPS+photo creation succeeds, manager reviews/assigns/approves claims, tech toggles online, and only Admin/Co-Admin can mutate departments", async () => {
   await seedAdminDoc();
   await seedApprovedTech();
 
   const mgrUid = "mgr_dept_01";
   const mgrEmail = "dept.mgr@wifast.ph";
   const mgrDocId = "dept_mgr_wifast_ph";
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
   const mgrDb = testEnv.authenticatedContext(mgrUid, {
     email: mgrEmail,
     email_verified: true,
@@ -1763,7 +1767,7 @@ test("Customer batch job+GPS+photo creation succeeds, manager reviews/assigns/ap
   );
   await assertSucceeds(approveBatch.commit());
 
-  // 6. Department CRUD: Manager creates a department (2 managers), edits for expansion (maxManagers: 4), Customer denied
+  // 6. Department CRUD: Only Admin/Co-Admin creates/updates departments; Operations Manager & Customer are denied
   await assertFails(
     custDb.collection("departments").doc("dept_pisowifi").set({
       name: "PisoWiFi & Networking",
@@ -1778,13 +1782,13 @@ test("Customer batch job+GPS+photo creation succeeds, manager reviews/assigns/ap
       updatedAt: past(1500),
     })
   );
-  await assertSucceeds(
+  await assertFails(
     mgrDb.collection("departments").doc("dept_pisowifi").set({
       name: "PisoWiFi & Networking",
-      description: "Covers PisoWiFi & New Installation",
+      description: "Operations manager cannot create departments",
       serviceCategories: ["Pisowifi Repair", "New Installation"],
-      managerEmails: [mgrEmail, "second.mgr@wifast.ph"],
-      managerNames: { [mgrEmail]: "Dept Manager", "second.mgr@wifast.ph": "Second Manager" },
+      managerEmails: [mgrEmail],
+      managerNames: { [mgrEmail]: "Dept Manager" },
       maxManagers: 2,
       active: true,
       updatedBy: mgrUid,
@@ -1793,10 +1797,31 @@ test("Customer batch job+GPS+photo creation succeeds, manager reviews/assigns/ap
     })
   );
   await assertSucceeds(
+    adminDb.collection("departments").doc("dept_pisowifi").set({
+      name: "PisoWiFi & Networking",
+      description: "Covers PisoWiFi & New Installation",
+      serviceCategories: ["Pisowifi Repair", "New Installation"],
+      managerEmails: [mgrEmail, "second.mgr@wifast.ph"],
+      managerNames: { [mgrEmail]: "Dept Manager", "second.mgr@wifast.ph": "Second Manager" },
+      maxManagers: 2,
+      active: true,
+      updatedBy: ADMIN_UID,
+      createdAt: past(1500),
+      updatedAt: past(1500),
+    })
+  );
+  await assertFails(
     mgrDb.collection("departments").doc("dept_pisowifi").update({
       maxManagers: 4,
-      managerEmails: [mgrEmail, "second.mgr@wifast.ph", "third.mgr@wifast.ph"],
       updatedBy: mgrUid,
+      updatedAt: past(1000),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("departments").doc("dept_pisowifi").update({
+      maxManagers: 4,
+      managerEmails: [mgrEmail, "second.mgr@wifast.ph", "third.mgr@wifast.ph"],
+      updatedBy: ADMIN_UID,
       updatedAt: past(1000),
     })
   );
@@ -2847,6 +2872,7 @@ test("Manager creates technician, creates repair job with customerAccountNumber/
     });
   });
 
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
   const mgrDb = testEnv.authenticatedContext(mgrUid, { email: mgrEmail, email_verified: true }).firestore();
   const custDb = testEnv.authenticatedContext(custUid, { email: "walkin@wifast.ph", email_verified: true }).firestore();
   const outsiderDb = testEnv.authenticatedContext(OTHER_UID, { email: "outsider@wifast.ph", email_verified: true }).firestore();
@@ -2902,8 +2928,8 @@ test("Manager creates technician, creates repair job with customerAccountNumber/
     )
   );
 
-  // Branches: manager can create, unauth/public can read, customer cannot create
-  await assertSucceeds(
+  // Branches: Operations Manager & customer CANNOT create, Admin CAN create, unauth/public can read
+  await assertFails(
     mgrDb.collection("branches").doc("branch_makati").set({
       name: "Makati Hub",
       cityArea: "Makati City",
@@ -2911,6 +2937,20 @@ test("Manager creates technician, creates repair job with customerAccountNumber/
       phone: "09170001111",
       active: true,
       updatedBy: mgrUid,
+      createdAt: past(9000),
+      updatedAt: past(9000),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("branches").doc("branch_makati").set({
+      name: "Makati Hub",
+      cityArea: "Makati City",
+      coverageAreas: ["Makati City", "BGC"],
+      partnerManagerEmails: [],
+      address: "Ayala Ave",
+      phone: "09170001111",
+      active: true,
+      updatedBy: ADMIN_UID,
       createdAt: past(9000),
       updatedAt: past(9000),
     })
@@ -2970,27 +3010,41 @@ test("PisoWiFi partners, partner department scoping, sales logs, payouts, docume
 
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     await ctx.firestore().collection("managers").doc("partner_mgr1_wifast_ph").set({
-      email: mgr1Email, displayName: "Partner Mgr 1", notes: "North", status: "ACTIVE",
+      email: mgr1Email, displayName: "Partner Mgr 1", notes: "North", managerType: "PISOWIFI_PARTNER", status: "ACTIVE",
       createdBy: ADMIN_UID, uid: mgr1Uid, createdAt: past(50000), updatedAt: past(50000),
     });
     await ctx.firestore().collection("managers").doc("partner_mgr2_wifast_ph").set({
-      email: mgr2Email, displayName: "Partner Mgr 2", notes: "South", status: "ACTIVE",
+      email: mgr2Email, displayName: "Partner Mgr 2", notes: "South", managerType: "PISOWIFI_PARTNER", status: "ACTIVE",
       createdBy: ADMIN_UID, uid: mgr2Uid, createdAt: past(50000), updatedAt: past(50000),
     });
   });
 
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
   const mgr1Db = testEnv.authenticatedContext(mgr1Uid, { email: mgr1Email, email_verified: true }).firestore();
   const mgr2Db = testEnv.authenticatedContext(mgr2Uid, { email: mgr2Email, email_verified: true }).firestore();
   const partnerDb = testEnv.authenticatedContext(partnerCustUid, { email: "partner@wifast.ph", email_verified: true }).firestore();
   const outsiderDb = testEnv.authenticatedContext(OTHER_UID, { email: "outsider2@wifast.ph", email_verified: true }).firestore();
 
-  // Partner department scoped to mgr1 only
-  await assertSucceeds(
+  // Partner department scoped to mgr1 only — only Admin/Co-Admin can create partner_departments
+  await assertFails(
     mgr1Db.collection("partner_departments").doc("pdept_north").set({
       name: "North Luzon PisoWiFi",
       managerEmails: [mgr1Email],
       active: true,
       updatedBy: mgr1Uid,
+      createdAt: past(20000),
+      updatedAt: past(20000),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("partner_departments").doc("pdept_north").set({
+      name: "North Luzon PisoWiFi",
+      managerEmails: [mgr1Email],
+      coverageAreas: ["Baguio", "Pangasinan"],
+      branchId: "",
+      branchName: "",
+      active: true,
+      updatedBy: ADMIN_UID,
       createdAt: past(20000),
       updatedAt: past(20000),
     })
@@ -3330,14 +3384,25 @@ test("PisoWiFi Partner Manager isolation: can manage partners only, denied repai
 
   const pMgrDb = testEnv.authenticatedContext(partnerMgrUid, { email: partnerMgrEmail, email_verified: true }).firestore();
 
-  // Partner Manager CAN manage partner collections & read users
+  // Partner Manager CAN manage partners in assigned area/department & read users, CANNOT create partner_departments
   await assertSucceeds(pMgrDb.collection("users").doc(partnerCustUid).get());
-  await assertSucceeds(
+  await assertFails(
     pMgrDb.collection("partner_departments").doc("pdept_south").set({
       name: "South Luzon Partners",
       managerEmails: [partnerMgrEmail],
       active: true,
       updatedBy: partnerMgrUid,
+      createdAt: past(20000),
+      updatedAt: past(20000),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("partner_departments").doc("pdept_south").set({
+      name: "South Luzon Partners",
+      managerEmails: [partnerMgrEmail],
+      coverageAreas: ["Laguna", "Cavite"],
+      active: true,
+      updatedBy: ADMIN_UID,
       createdAt: past(20000),
       updatedAt: past(20000),
     })
@@ -3399,6 +3464,1130 @@ test("PisoWiFi Partner Manager isolation: can manage partners only, denied repai
     })
   );
 });
+
+test("Departments support serviceAreas, technician can mark COMPLETED from AWAITING_APPROVAL, and customer can supersede stale pending quotations", async () => {
+  await seedAdminDoc();
+  await seedApprovedTech();
+
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const custDb = testEnv.authenticatedContext(CUSTOMER_UID).firestore();
+  const techDb = testEnv.authenticatedContext(TECH_UID).firestore();
+
+  await assertSucceeds(
+    adminDb.collection("departments").doc("dept_lapu").set({
+      name: "Lapu-Lapu City Department",
+      description: "Handles Lapu-Lapu City repairs",
+      serviceCategories: ["PisoWiFi repair"],
+      serviceAreas: ["Lapu-Lapu City", "Mactan"],
+      managerEmails: ["lapu.mgr@wifast.ph"],
+      managerNames: { "lapu.mgr@wifast.ph": "Lapu Manager" },
+      maxManagers: 2,
+      technicianIds: [TECH_UID],
+      technicianNames: { [TECH_UID]: "Juan Dela Cruz" },
+      maxTechnicians: 10,
+      active: true,
+      updatedBy: ADMIN_UID,
+      createdAt: past(15000),
+      updatedAt: past(15000),
+    })
+  );
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("repair_jobs").doc("job_await_complete").set(
+      baseJobPayload({
+        status: "AWAITING_APPROVAL",
+        technicianId: TECH_UID,
+        technicianName: "Juan Dela Cruz",
+        departmentId: "dept_lapu",
+        memberUids: [CUSTOMER_UID, TECH_UID],
+      })
+    );
+  });
+  await assertSucceeds(
+    techDb.collection("repair_jobs").doc("job_await_complete").collection("quotations").doc("q_v1").set({
+      jobId: "job_await_complete",
+      customerId: CUSTOMER_UID,
+      technicianId: TECH_UID,
+      technicianName: "Juan Dela Cruz",
+      version: 1,
+      laborCentavos: 70000,
+      partsCentavos: 0,
+      travelCentavos: 0,
+      otherCentavos: 0,
+      totalCentavos: 70000,
+      notes: "Initial quote",
+      estimatedCompletion: "Same day",
+      approvalStatus: "PENDING",
+      rejectionReason: "",
+      memberUids: [CUSTOMER_UID, TECH_UID],
+      createdAt: past(8000),
+      updatedAt: past(8000),
+    })
+  );
+  await assertSucceeds(
+    techDb.collection("repair_jobs").doc("job_await_complete").collection("quotations").doc("q_v2").set({
+      jobId: "job_await_complete",
+      customerId: CUSTOMER_UID,
+      technicianId: TECH_UID,
+      technicianName: "Juan Dela Cruz",
+      version: 2,
+      laborCentavos: 80000,
+      partsCentavos: 0,
+      travelCentavos: 0,
+      otherCentavos: 0,
+      totalCentavos: 80000,
+      notes: "Revised quote",
+      estimatedCompletion: "Same day",
+      approvalStatus: "PENDING",
+      rejectionReason: "",
+      memberUids: [CUSTOMER_UID, TECH_UID],
+      createdAt: past(7000),
+      updatedAt: past(7000),
+    })
+  );
+
+  // Customer approves v2 and marks v1 SUPERSEDED
+  const approveBatch = custDb.batch();
+  approveBatch.update(custDb.collection("repair_jobs").doc("job_await_complete").collection("quotations").doc("q_v2"), {
+    approvalStatus: "APPROVED",
+    rejectionReason: "",
+    updatedAt: past(5000),
+  });
+  approveBatch.update(custDb.collection("repair_jobs").doc("job_await_complete").collection("quotations").doc("q_v1"), {
+    approvalStatus: "SUPERSEDED",
+    updatedAt: past(5000),
+  });
+  await assertSucceeds(approveBatch.commit());
+
+  // Assigned technician can mark COMPLETED even from AWAITING_APPROVAL
+  await assertSucceeds(
+    techDb.collection("repair_jobs").doc("job_await_complete").update({
+      status: "COMPLETED",
+      latestNotes: "Completed on site while customer approval pending.",
+      completedAtMillis: Date.now(),
+      updatedAt: past(2000),
+    })
+  );
+});
+
+test("Admin/Co-Admin can approve any non-terminal job request, Technician can atomically complete with customer payment, and Operations Manager can post messages & photos", async () => {
+  await seedAdminDoc();
+  await seedApprovedTech();
+
+  const coAdminUid = "co_admin_01";
+  const coAdminEmail = "coadmin1@wifast.ph";
+  const opsMgrUid = "ops_mgr_01";
+  const opsMgrEmail = "opsmgr1@wifast.ph";
+  const partnerMgrUid = "partner_mgr_02";
+  const partnerMgrEmail = "partnermgr2@wifast.ph";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("co_admins").doc("coadmin1_wifast_ph").set({
+      uid: coAdminUid,
+      email: coAdminEmail,
+      displayName: "Co Admin One",
+      status: "ACTIVE",
+      createdBy: ADMIN_UID,
+      createdAt: past(25000),
+      updatedAt: past(25000),
+    });
+    await db.collection("managers").doc("opsmgr1_wifast_ph").set({
+      uid: opsMgrUid,
+      email: opsMgrEmail,
+      displayName: "Ops Manager One",
+      departmentIds: ["dept_qc"],
+      managerType: "OPERATIONS",
+      status: "ACTIVE",
+      createdBy: ADMIN_UID,
+      createdAt: past(25000),
+      updatedAt: past(25000),
+    });
+    await db.collection("managers").doc("partnermgr2_wifast_ph").set({
+      uid: partnerMgrUid,
+      email: partnerMgrEmail,
+      displayName: "Partner Manager Two",
+      departmentIds: ["pdept_1"],
+      managerType: "PISOWIFI_PARTNER",
+      status: "ACTIVE",
+      createdBy: ADMIN_UID,
+      createdAt: past(25000),
+      updatedAt: past(25000),
+    });
+    await db.collection("platform_settings").doc("config").set({
+      commissionRatePercent: 20,
+      paymentMethods: ["CASH", "GCASH"],
+      requireCustomerQuotationApproval: true,
+      gcashMerchantName: "WiFast",
+      gcashMerchantNumber: "09171234567",
+      updatedBy: ADMIN_UID,
+      updatedAt: past(25000),
+    });
+
+    // Job 1: OPEN job with pending technician claim
+    await db.collection("repair_jobs").doc("job_admin_claim").set(
+      baseJobPayload({
+        status: "OPEN",
+        requestedTechnicianId: TECH_UID,
+        requestedTechnicianName: "Juan Dela Cruz",
+        managerApprovalStatus: "PENDING",
+        memberUids: [CUSTOMER_UID],
+      })
+    );
+    await db.collection("repair_jobs").doc("job_admin_claim").collection("private").doc("contact").set({
+      jobId: "job_admin_claim",
+      customerId: CUSTOMER_UID,
+      contactPhone: "09171234567",
+      fullAddress: "123 Commonwealth Ave, QC",
+      memberUids: [CUSTOMER_UID],
+      createdAt: past(10000),
+      updatedAt: past(10000),
+    });
+
+    // Job 2: AWAITING_APPROVAL job with a pending quotation
+    await db.collection("repair_jobs").doc("job_admin_quote").set(
+      baseJobPayload({
+        status: "AWAITING_APPROVAL",
+        technicianId: TECH_UID,
+        technicianName: "Juan Dela Cruz",
+        memberUids: [CUSTOMER_UID, TECH_UID],
+      })
+    );
+    await db.collection("repair_jobs").doc("job_admin_quote").collection("quotations").doc("q_pending").set({
+      jobId: "job_admin_quote",
+      customerId: CUSTOMER_UID,
+      technicianId: TECH_UID,
+      technicianName: "Juan Dela Cruz",
+      version: 1,
+      laborCentavos: 70000,
+      partsCentavos: 20000,
+      travelCentavos: 0,
+      otherCentavos: 0,
+      totalCentavos: 90000,
+      notes: "Repair coin acceptor & board",
+      estimatedCompletion: "Same day",
+      approvalStatus: "PENDING",
+      rejectionReason: "",
+      memberUids: [CUSTOMER_UID, TECH_UID],
+      createdAt: past(9000),
+      updatedAt: past(9000),
+    });
+
+    // Job 3: DISPUTED job for customer payment + technician atomic completion batch
+    await db.collection("repair_jobs").doc("job_disputed_pay").set(
+      baseJobPayload({
+        status: "DISPUTED",
+        technicianId: TECH_UID,
+        technicianName: "Juan Dela Cruz",
+        quotedLaborCentavos: 70000,
+        quotedPartsCentavos: 30000,
+        quotedTotalCentavos: 100000,
+        commissionRatePercent: 20,
+        commissionCentavos: 14000,
+        technicianEarningsCentavos: 86000,
+        memberUids: [CUSTOMER_UID, TECH_UID],
+      })
+    );
+  });
+
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const coAdminDb = testEnv.authenticatedContext(coAdminUid, { email: coAdminEmail, email_verified: true }).firestore();
+  const opsMgrDb = testEnv.authenticatedContext(opsMgrUid, { email: opsMgrEmail, email_verified: true }).firestore();
+  const partnerMgrDb = testEnv.authenticatedContext(partnerMgrUid, { email: partnerMgrEmail, email_verified: true }).firestore();
+  const custDb = testEnv.authenticatedContext(CUSTOMER_UID).firestore();
+  const techDb = testEnv.authenticatedContext(TECH_UID).firestore();
+
+  // 1a. Primary Admin approves OPEN job + promotes technician claim + updates private/contact
+  const adminBatch = adminDb.batch();
+  adminBatch.update(adminDb.collection("repair_jobs").doc("job_admin_claim"), {
+    status: "APPROVED",
+    technicianId: TECH_UID,
+    technicianName: "Juan Dela Cruz",
+    requestedTechnicianId: "",
+    requestedTechnicianName: "",
+    managerApprovalStatus: "APPROVED",
+    assignedByManagerId: ADMIN_UID,
+    memberUids: [CUSTOMER_UID, TECH_UID],
+    latestNotes: "Approved by Admin",
+    updatedAt: past(2000),
+  });
+  adminBatch.update(adminDb.collection("repair_jobs").doc("job_admin_claim").collection("private").doc("contact"), {
+    memberUids: [CUSTOMER_UID, TECH_UID],
+    updatedAt: past(2000),
+  });
+  await assertSucceeds(adminBatch.commit());
+
+  // 1b. Active Co-Admin can approve AWAITING_APPROVAL job and its PENDING quotation
+  const coAdminBatch = coAdminDb.batch();
+  coAdminBatch.update(coAdminDb.collection("repair_jobs").doc("job_admin_quote"), {
+    status: "APPROVED",
+    managerApprovalStatus: "APPROVED",
+    assignedByManagerId: coAdminUid,
+    latestNotes: "Approved by Co-Admin",
+    updatedAt: past(2000),
+  });
+  coAdminBatch.update(coAdminDb.collection("repair_jobs").doc("job_admin_quote").collection("quotations").doc("q_pending"), {
+    approvalStatus: "APPROVED",
+    rejectionReason: "",
+    updatedAt: past(2000),
+  });
+  await assertSucceeds(coAdminBatch.commit());
+
+  // 1c. Partner Manager cannot approve or update repair_jobs
+  await assertFails(
+    partnerMgrDb.collection("repair_jobs").doc("job_disputed_pay").update({
+      status: "APPROVED",
+      updatedAt: past(2000),
+    })
+  );
+
+  // 2a. Customer records payment on DISPUTED job (payments + repair_jobs paymentStatus=PAID)
+  const payBatch = custDb.batch();
+  payBatch.set(custDb.collection("payments").doc("pay_disputed_1"), {
+    jobId: "job_disputed_pay",
+    jobCode: "WF-2026-1001",
+    customerId: CUSTOMER_UID,
+    customerName: "Maria Santos",
+    technicianId: TECH_UID,
+    technicianName: "Juan Dela Cruz",
+    amountCentavos: 100000,
+    method: "GCASH",
+    referenceNumber: "GC-998877",
+    receiptImageBase64: "",
+    verificationStatus: "PENDING_VERIFICATION",
+    verifiedBy: "",
+    notes: "Paid full invoice via GCash",
+    createdAt: past(1500),
+    updatedAt: past(1500),
+  });
+  payBatch.update(custDb.collection("repair_jobs").doc("job_disputed_pay"), {
+    paymentStatus: "PAID",
+    paidAmountCentavos: 100000,
+    latestNotes: "Customer submitted GCash payment",
+    updatedAt: past(1500),
+  });
+  await assertSucceeds(payBatch.commit());
+
+  // 2b. Assigned Technician atomically marks DISPUTED -> COMPLETED and creates commission_ledger/{jobId} in a single batch
+  const techCompleteBatch = techDb.batch();
+  techCompleteBatch.update(techDb.collection("repair_jobs").doc("job_disputed_pay"), {
+    status: "COMPLETED",
+    warrantyDays: 7,
+    completedAtMillis: Date.now(),
+    latestNotes: "Payment received and repair marked completed.",
+    updatedAt: past(1000),
+  });
+  techCompleteBatch.set(techDb.collection("commission_ledger").doc("job_disputed_pay"), {
+    jobId: "job_disputed_pay",
+    jobCode: "WF-2026-1001",
+    customerId: CUSTOMER_UID,
+    technicianId: TECH_UID,
+    technicianName: "Juan Dela Cruz",
+    category: "PisoWiFi repair",
+    laborCentavos: 70000,
+    partsCentavos: 30000,
+    travelCentavos: 0,
+    otherCentavos: 0,
+    totalCustomerChargeCentavos: 100000,
+    commissionRatePercent: 20,
+    commissionCentavos: 14000,
+    technicianLaborEarningsCentavos: 56000,
+    technicianTotalPayableCentavos: 86000,
+    settlementStatus: "UNSETTLED",
+    payoutRequestId: "",
+    createdAt: past(1000),
+    updatedAt: past(1000),
+  });
+  await assertSucceeds(techCompleteBatch.commit());
+
+  // 3. Operations Manager CAN create & mark-read messages and upload photos on repair_jobs, while Partner Manager is denied
+  await assertSucceeds(
+    opsMgrDb.collection("repair_jobs").doc("job_admin_quote").collection("messages").doc("msg_mgr_1").set({
+      jobId: "job_admin_quote",
+      senderId: opsMgrUid,
+      senderName: "Ops Manager One",
+      senderRole: "MANAGER",
+      text: "Dispatch confirmed.",
+      attachmentBase64: "",
+      memberUids: [CUSTOMER_UID, TECH_UID],
+      readBy: [opsMgrUid],
+      createdAt: past(1000),
+    })
+  );
+  await assertSucceeds(
+    opsMgrDb.collection("repair_jobs").doc("job_admin_quote").collection("messages").doc("msg_mgr_1").update({
+      readBy: [opsMgrUid, TECH_UID],
+    })
+  );
+  await assertSucceeds(
+    opsMgrDb.collection("repair_jobs").doc("job_admin_quote").collection("photos").doc("photo_mgr_1").set({
+      jobId: "job_admin_quote",
+      uploaderId: opsMgrUid,
+      uploaderName: "Ops Manager One",
+      uploaderRole: "MANAGER",
+      stage: "INSPECTION",
+      caption: "Manager note photo",
+      imageBase64: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+      mimeType: "image/png",
+      memberUids: [CUSTOMER_UID, TECH_UID],
+      createdAt: past(1000),
+    })
+  );
+  await assertFails(
+    partnerMgrDb.collection("repair_jobs").doc("job_admin_quote").collection("messages").doc("msg_partner_fail").set({
+      jobId: "job_admin_quote",
+      senderId: partnerMgrUid,
+      senderName: "Partner Manager Two",
+      senderRole: "MANAGER",
+      text: "Should fail",
+      attachmentBase64: "",
+      memberUids: [CUSTOMER_UID, TECH_UID],
+      readBy: [partnerMgrUid],
+      createdAt: past(1000),
+    })
+  );
+});
+
+test("Partner Manager 2-collector slots, collector coin reports, and customer/manager history resets", async () => {
+  const partnerMgrUid = "pmgr_collect_01";
+  const partnerMgrEmail = "partner.mgr@wifast.ph";
+  const partnerMgrDocId = "partner_mgr_wifast_ph";
+  const otherMgrUid = "pmgr_collect_02";
+  const otherMgrEmail = "other.mgr@wifast.ph";
+  const otherMgrDocId = "other_mgr_wifast_ph";
+  const col1Uid = "collector_uid_01";
+  const col1Email = "col1@wifast.ph";
+  const col1DocId = "col1_wifast_ph";
+  const col2Uid = "collector_uid_02";
+  const col2Email = "col2@wifast.ph";
+  const col2DocId = "col2_wifast_ph";
+  const col3Email = "col3@wifast.ph";
+  const col3DocId = "col3_wifast_ph";
+
+  await seedAdminDoc();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("managers").doc(partnerMgrDocId).set({
+      email: partnerMgrEmail,
+      displayName: "Partner Manager One",
+      managerType: "PISOWIFI_PARTNER",
+      status: "ACTIVE",
+      createdBy: ADMIN_UID,
+      createdAt: past(20000),
+      updatedAt: past(20000),
+    });
+    await db.collection("managers").doc(otherMgrDocId).set({
+      email: otherMgrEmail,
+      displayName: "Other Partner Manager",
+      managerType: "PISOWIFI_PARTNER",
+      status: "ACTIVE",
+      createdBy: ADMIN_UID,
+      createdAt: past(20000),
+      updatedAt: past(20000),
+    });
+    await db.collection("partner_departments").doc("pdept_lapu_1").set({
+      name: "Lapu-Lapu PisoWiFi",
+      managerEmails: [partnerMgrEmail],
+      coverageAreas: ["Lapu-Lapu City", "Mactan"],
+      branchId: "",
+      branchName: "",
+      active: true,
+      updatedBy: ADMIN_UID,
+      createdAt: past(25000),
+      updatedAt: past(25000),
+    });
+    await db.collection("pisowifi_partners").doc(CUSTOMER_UID).set({
+      partnerCode: "WFP-MARIA01",
+      customerUid: CUSTOMER_UID,
+      customerName: "Maria Santos",
+      customerEmail: "maria@wifast.ph",
+      cityArea: "Lapu-Lapu City",
+      departmentId: "pdept_lapu_1",
+      assignedManagerEmail: partnerMgrEmail,
+      assignedManagerName: "Partner Manager One",
+      machineCount: 2,
+      sharePercent: 60,
+      baseServiceFeeCentavos: 50000,
+      totalSalesCentavos: 100000,
+      totalShareCentavos: 60000,
+      totalPaidOutCentavos: 0,
+      liabilityBalanceCentavos: 60000,
+      lastShareAmountCentavos: 0,
+      lastSharePercent: 60,
+      lastShareDateMillis: 0,
+      customerHistoryResetAtMillis: 0,
+      managerHistoryResetAtMillis: 0,
+      status: "ACTIVE",
+      createdAt: past(20000),
+      updatedAt: past(20000),
+    });
+    await db.collection("partner_payouts").doc("payout_seed_1").set({
+      partnerId: CUSTOMER_UID,
+      customerUid: CUSTOMER_UID,
+      partnerCode: "WFP-MARIA01",
+      partnerName: "Maria Santos",
+      departmentId: "pdept_lapu_1",
+      amountCentavos: 25000,
+      sharePercent: 60,
+      paidAtMillis: Date.now() - 86400000,
+      method: "GCash",
+      referenceNumber: "GC-101",
+      status: "PAID",
+      createdAt: past(15000),
+      updatedAt: past(15000),
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const pmDb = testEnv.authenticatedContext(partnerMgrUid, { email: partnerMgrEmail, email_verified: true }).firestore();
+  const otherPmDb = testEnv.authenticatedContext(otherMgrUid, { email: otherMgrEmail, email_verified: true }).firestore();
+  const col1Db = testEnv.authenticatedContext(col1Uid, { email: col1Email, email_verified: true }).firestore();
+  const col2Db = testEnv.authenticatedContext(col2Uid, { email: col2Email, email_verified: true }).firestore();
+  const custDb = testEnv.authenticatedContext(CUSTOMER_UID).firestore();
+
+  // 1a. Partner Manager CANNOT self-activate a collector directly to ACTIVE
+  const badActiveBatch = pmDb.batch();
+  badActiveBatch.set(pmDb.collection("partner_collector_slots").doc(`${partnerMgrDocId}_slot_1`), {
+    managerEmail: partnerMgrEmail,
+    slotNumber: 1,
+    collectorEmail: col1Email,
+    collectorId: col1DocId,
+    updatedAt: past(2000),
+  });
+  badActiveBatch.set(pmDb.collection("partner_collectors").doc(col1DocId), {
+    collectorEmail: col1Email,
+    displayName: "Collector One",
+    phone: "09171110001",
+    managerEmail: partnerMgrEmail,
+    managerUid: partnerMgrUid,
+    managerName: "Partner Manager One",
+    slotNumber: 1,
+    departmentId: "",
+    status: "ACTIVE",
+    notes: "Mactan route",
+    createdBy: partnerMgrUid,
+    createdAt: past(2000),
+    updatedAt: past(2000),
+  });
+  await assertFails(badActiveBatch.commit());
+
+  // 1a-ii. Partner Manager hires Slot 1 and Slot 2 atomically in PENDING status (awaiting Admin approval)
+  const slot1Batch = pmDb.batch();
+  slot1Batch.set(pmDb.collection("partner_collector_slots").doc(`${partnerMgrDocId}_slot_1`), {
+    managerEmail: partnerMgrEmail,
+    slotNumber: 1,
+    collectorEmail: col1Email,
+    collectorId: col1DocId,
+    updatedAt: past(2000),
+  });
+  slot1Batch.set(pmDb.collection("partner_collectors").doc(col1DocId), {
+    collectorEmail: col1Email,
+    displayName: "Collector One",
+    phone: "09171110001",
+    managerEmail: partnerMgrEmail,
+    managerUid: partnerMgrUid,
+    managerName: "Partner Manager One",
+    slotNumber: 1,
+    departmentId: "",
+    status: "PENDING",
+    notes: "Mactan route",
+    createdBy: partnerMgrUid,
+    createdAt: past(2000),
+    updatedAt: past(2000),
+  });
+  await assertSucceeds(slot1Batch.commit());
+
+  const slot2Batch = pmDb.batch();
+  slot2Batch.set(pmDb.collection("partner_collector_slots").doc(`${partnerMgrDocId}_slot_2`), {
+    managerEmail: partnerMgrEmail,
+    slotNumber: 2,
+    collectorEmail: col2Email,
+    collectorId: col2DocId,
+    updatedAt: past(2000),
+  });
+  slot2Batch.set(pmDb.collection("partner_collectors").doc(col2DocId), {
+    collectorEmail: col2Email,
+    displayName: "Collector Two",
+    phone: "09171110002",
+    managerEmail: partnerMgrEmail,
+    managerUid: partnerMgrUid,
+    managerName: "Partner Manager One",
+    slotNumber: 2,
+    departmentId: "",
+    status: "PENDING",
+    notes: "Cordova route",
+    createdBy: partnerMgrUid,
+    createdAt: past(2000),
+    updatedAt: past(2000),
+  });
+  await assertSucceeds(slot2Batch.commit());
+
+  // Partner Manager cannot self-promote a PENDING collector to ACTIVE, and PENDING collector cannot access collections
+  await assertFails(
+    pmDb.collection("partner_collectors").doc(col1DocId).update({
+      status: "ACTIVE",
+      updatedAt: past(1800),
+    })
+  );
+  await assertFails(col1Db.collection("partner_collections").get());
+
+  // Admin rejects Slot 2 first, Manager resubmits Slot 2 to PENDING, then Admin approves both Slot 1 & Slot 2 to ACTIVE
+  await assertSucceeds(
+    adminDb.collection("partner_collectors").doc(col2DocId).update({
+      status: "REJECTED",
+      updatedAt: past(1750),
+    })
+  );
+  await assertSucceeds(
+    pmDb.collection("partner_collectors").doc(col2DocId).update({
+      status: "PENDING",
+      notes: "Resubmitted with verified phone",
+      updatedAt: past(1700),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("partner_collectors").doc(col1DocId).update({
+      status: "ACTIVE",
+      updatedAt: past(1650),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("partner_collectors").doc(col2DocId).update({
+      status: "ACTIVE",
+      updatedAt: past(1650),
+    })
+  );
+
+  // 1b. Slot 3 is strictly rejected and creating a collector without a matching slot fails
+  await assertFails(
+    pmDb.collection("partner_collector_slots").doc(`${partnerMgrDocId}_slot_3`).set({
+      managerEmail: partnerMgrEmail,
+      slotNumber: 3,
+      collectorEmail: col3Email,
+      collectorId: col3DocId,
+      updatedAt: past(2000),
+    })
+  );
+  await assertFails(
+    pmDb.collection("partner_collectors").doc(col3DocId).set({
+      collectorEmail: col3Email,
+      displayName: "Collector Three",
+      managerEmail: partnerMgrEmail,
+      slotNumber: 1,
+      status: "PENDING",
+      createdBy: partnerMgrUid,
+      createdAt: past(2000),
+      updatedAt: past(2000),
+    })
+  );
+
+  // 1c. Other Partner Manager cannot spoof or overwrite Partner Manager One's collector slot
+  await assertFails(
+    otherPmDb.collection("partner_collector_slots").doc(`${partnerMgrDocId}_slot_1`).set({
+      managerEmail: partnerMgrEmail,
+      slotNumber: 1,
+      collectorEmail: "spoof@wifast.ph",
+      collectorId: "spoof_wifast_ph",
+      updatedAt: past(1000),
+    })
+  );
+
+  // 1d. Collector cannot list all users collection
+  await assertFails(col1Db.collection("users").get());
+
+  // 2a. Partner Manager schedules a coin collection for Collector 1
+  const scheduledMs = Date.now() + 86400000;
+  await assertSucceeds(
+    pmDb.collection("partner_collections").doc("col_sched_1").set({
+      partnerId: CUSTOMER_UID,
+      customerUid: CUSTOMER_UID,
+      partnerCode: "WFP-MARIA01",
+      partnerName: "Maria Santos",
+      cityArea: "Lapu-Lapu City",
+      departmentId: "pdept_lapu_1",
+      managerEmail: partnerMgrEmail,
+      managerUid: partnerMgrUid,
+      collectorEmail: col1Email,
+      collectorName: "Collector One",
+      collectorUid: "",
+      scheduledDateMillis: scheduledMs,
+      collectedDateMillis: 0,
+      grossSalesCentavos: 0,
+      billsCentavos: 0,
+      netCollectibleCentavos: 0,
+      sharePercent: 60,
+      customerShareCentavos: 0,
+      companyShareCentavos: 0,
+      status: "SCHEDULED",
+      notes: "Weekly coin box pickup",
+      createdAt: past(1500),
+      updatedAt: past(1500),
+    })
+  );
+
+  // 2b. Collector 1 reads assigned schedule and atomically submits COLLECTED report + linked sales log + partner totals
+  await assertSucceeds(col1Db.collection("partner_collections").doc("col_sched_1").get());
+  const collectedMs = Date.now() - 3600000;
+  const collectBatch = col1Db.batch();
+  collectBatch.update(col1Db.collection("partner_collections").doc("col_sched_1"), {
+    collectorUid: col1Uid,
+    collectorName: "Collector One",
+    collectedDateMillis: collectedMs,
+    grossSalesCentavos: 500000,
+    billsCentavos: 100000,
+    netCollectibleCentavos: 400000,
+    sharePercent: 60,
+    customerShareCentavos: 240000,
+    companyShareCentavos: 160000,
+    status: "COLLECTED",
+    notes: "Coins counted cleanly",
+    updatedAt: past(500),
+  });
+  collectBatch.set(col1Db.collection("partner_sales_logs").doc("log_col_1"), {
+    partnerId: CUSTOMER_UID,
+    customerUid: CUSTOMER_UID,
+    partnerCode: "WFP-MARIA01",
+    departmentId: "",
+    entryType: "COLLECTION",
+    sourceType: "COLLECTOR",
+    collectionId: "col_sched_1",
+    grossSalesCentavos: 500000,
+    billsCentavos: 100000,
+    sharePercent: 60,
+    shareEarnedCentavos: 240000,
+    logDateMillis: collectedMs,
+    scheduledDateMillis: scheduledMs,
+    collectorName: "Collector One",
+    description: "Coins counted cleanly",
+    notes: "Coins counted cleanly",
+    recordedByName: "Collector One",
+    createdAt: past(500),
+  });
+  collectBatch.update(col1Db.collection("pisowifi_partners").doc(CUSTOMER_UID), {
+    totalSalesCentavos: 600000,
+    totalShareCentavos: 300000,
+    totalEarnedShareCentavos: 300000,
+    liabilityBalanceCentavos: 300000,
+    tier: "BRONZE",
+    highRiskStatus: false,
+    lastShareAmountCentavos: 240000,
+    lastSharePercent: 60,
+    lastShareDateMillis: collectedMs,
+    lastCollectionAtMillis: collectedMs,
+    updatedAt: past(500),
+  });
+  await assertSucceeds(collectBatch.commit());
+
+  // 2c. Collector cannot tamper with disallowed fields (e.g. sharePercent) or lower totalSalesCentavos
+  await assertFails(
+    col2Db.collection("pisowifi_partners").doc(CUSTOMER_UID).update({
+      sharePercent: 90,
+      updatedAt: past(300),
+    })
+  );
+  await assertFails(
+    col2Db.collection("pisowifi_partners").doc(CUSTOMER_UID).update({
+      totalSalesCentavos: 1000,
+      updatedAt: past(300),
+    })
+  );
+
+  // 3a. Customer resets own partner history timestamp & deletes own logs/payouts/collections, but cannot tamper with totals
+  await assertFails(
+    custDb.collection("pisowifi_partners").doc(CUSTOMER_UID).update({
+      totalSalesCentavos: 9999999,
+      updatedAt: past(200),
+    })
+  );
+  const custResetBatch = custDb.batch();
+  custResetBatch.update(custDb.collection("pisowifi_partners").doc(CUSTOMER_UID), {
+    customerHistoryResetAtMillis: Date.now(),
+    updatedAt: past(200),
+  });
+  custResetBatch.delete(custDb.collection("partner_sales_logs").doc("log_col_1"));
+  custResetBatch.delete(custDb.collection("partner_payouts").doc("payout_seed_1"));
+  custResetBatch.delete(custDb.collection("partner_collections").doc("col_sched_1"));
+  await assertSucceeds(custResetBatch.commit());
+
+  // 3b. Partner Manager resets manager history & totals (Other Partner Manager is denied)
+  await assertFails(
+    otherPmDb.collection("pisowifi_partners").doc(CUSTOMER_UID).update({
+      managerHistoryResetAtMillis: Date.now(),
+      updatedAt: past(100),
+    })
+  );
+  await assertSucceeds(
+    pmDb.collection("pisowifi_partners").doc(CUSTOMER_UID).update({
+      managerHistoryResetAtMillis: Date.now(),
+      totalSalesCentavos: 0,
+      totalShareCentavos: 0,
+      totalPaidOutCentavos: 0,
+      liabilityBalanceCentavos: 0,
+      lastShareAmountCentavos: 0,
+      lastShareDateMillis: 0,
+      updatedAt: past(100),
+    })
+  );
+});
+
+test("Admin/Co-Admin exclusive control over Departments & Area Coverage, Operations denied Partner writes, and Admin Partner Segregation", async () => {
+  await seedAdminDoc();
+  const coAdminUid = "co_admin_seg_01";
+  const coAdminEmail = "coadmin.seg@wifast.ph";
+  const opsMgrUid = "ops_seg_01";
+  const opsMgrEmail = "ops.seg@wifast.ph";
+  const pmLapuUid = "pm_lapu_01";
+  const pmLapuEmail = "pm.lapu@wifast.ph";
+  const pmCebuUid = "pm_cebu_01";
+  const pmCebuEmail = "pm.cebu@wifast.ph";
+  const partnerUid = "partner_seg_cust_01";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("co_admins").doc("coadmin_seg_wifast_ph").set({
+      uid: coAdminUid,
+      email: coAdminEmail,
+      displayName: "Co-Admin Segregation",
+      notes: "Active co-admin",
+      status: "ACTIVE",
+      createdBy: ADMIN_UID,
+      createdAt: past(30000),
+      updatedAt: past(30000),
+    });
+    await db.collection("managers").doc("ops_seg_wifast_ph").set({
+      uid: opsMgrUid,
+      email: opsMgrEmail,
+      displayName: "Ops Manager",
+      notes: "Operations only",
+      managerType: "OPERATIONS",
+      status: "ACTIVE",
+      createdBy: ADMIN_UID,
+      createdAt: past(30000),
+      updatedAt: past(30000),
+    });
+    await db.collection("managers").doc("pm_lapu_wifast_ph").set({
+      uid: pmLapuUid,
+      email: pmLapuEmail,
+      displayName: "Lapu Partner Mgr",
+      notes: "Lapu-Lapu",
+      managerType: "PISOWIFI_PARTNER",
+      status: "ACTIVE",
+      createdBy: ADMIN_UID,
+      createdAt: past(30000),
+      updatedAt: past(30000),
+    });
+    await db.collection("managers").doc("pm_cebu_wifast_ph").set({
+      uid: pmCebuUid,
+      email: pmCebuEmail,
+      displayName: "Cebu Partner Mgr",
+      notes: "Cebu",
+      managerType: "PISOWIFI_PARTNER",
+      status: "ACTIVE",
+      createdBy: ADMIN_UID,
+      createdAt: past(30000),
+      updatedAt: past(30000),
+    });
+  });
+
+  const coAdminDb = testEnv.authenticatedContext(coAdminUid, { email: coAdminEmail, email_verified: true }).firestore();
+  const opsMgrDb = testEnv.authenticatedContext(opsMgrUid, { email: opsMgrEmail, email_verified: true }).firestore();
+  const pmLapuDb = testEnv.authenticatedContext(pmLapuUid, { email: pmLapuEmail, email_verified: true }).firestore();
+  const pmCebuDb = testEnv.authenticatedContext(pmCebuUid, { email: pmCebuEmail, email_verified: true }).firestore();
+
+  // 1. Co-Admin CAN create departments, branches (+area coverage + partnerManagerEmails), and partner_departments; Ops & Partner Managers CANNOT
+  await assertSucceeds(
+    coAdminDb.collection("branches").doc("br_lapu_seg").set({
+      name: "Lapu-Lapu Hub",
+      cityArea: "Lapu-Lapu City",
+      coverageAreas: ["Lapu-Lapu City", "Mactan", "Cordova"],
+      partnerManagerEmails: [pmLapuEmail],
+      active: true,
+      updatedBy: coAdminUid,
+      createdAt: past(20000),
+      updatedAt: past(20000),
+    })
+  );
+  await assertSucceeds(
+    coAdminDb.collection("branches").doc("br_cebu_seg").set({
+      name: "Cebu Mainland Hub",
+      cityArea: "Cebu City",
+      coverageAreas: ["Cebu City", "Mandaue City"],
+      partnerManagerEmails: [pmCebuEmail],
+      active: true,
+      updatedBy: coAdminUid,
+      createdAt: past(20000),
+      updatedAt: past(20000),
+    })
+  );
+  await assertSucceeds(
+    coAdminDb.collection("partner_departments").doc("pdept_cebu_seg").set({
+      name: "Cebu Mainland Partners",
+      coverageAreas: ["Cebu City", "Mandaue City"],
+      branchId: "br_cebu_seg",
+      branchName: "Cebu Mainland Hub",
+      managerEmails: [pmCebuEmail],
+      active: true,
+      updatedBy: coAdminUid,
+      createdAt: past(20000),
+      updatedAt: past(20000),
+    })
+  );
+  await assertFails(
+    opsMgrDb.collection("departments").doc("dept_ops_forbidden").set({
+      name: "Forbidden Dept",
+      description: "",
+      serviceCategories: ["Pisowifi Repair"],
+      managerEmails: [opsMgrEmail],
+      managerNames: {},
+      maxManagers: 2,
+      active: true,
+      updatedBy: opsMgrUid,
+      createdAt: past(15000),
+      updatedAt: past(15000),
+    })
+  );
+  await assertFails(
+    opsMgrDb.collection("branches").doc("br_ops_forbidden").set({
+      name: "Forbidden Branch",
+      cityArea: "Talisay",
+      active: true,
+      createdAt: past(15000),
+      updatedAt: past(15000),
+    })
+  );
+  await assertFails(
+    pmLapuDb.collection("partner_departments").doc("pdept_pm_forbidden").set({
+      name: "Forbidden Partner Dept",
+      managerEmails: [pmLapuEmail],
+      active: true,
+      updatedBy: pmLapuUid,
+      createdAt: past(15000),
+      updatedAt: past(15000),
+    })
+  );
+
+  // 2. Partner in Lapu-Lapu branch created by Lapu Partner Manager; Operations Manager & Cebu Partner Manager cannot touch it
+  await assertSucceeds(
+    pmLapuDb.collection("pisowifi_partners").doc(partnerUid).set({
+      partnerCode: "WFP-LAPU01",
+      customerUid: partnerUid,
+      customerName: "Mactan Hub",
+      cityArea: "Lapu-Lapu City",
+      branchId: "br_lapu_seg",
+      branchName: "Lapu-Lapu Hub",
+      departmentId: "",
+      assignedManagerEmail: pmLapuEmail,
+      assignedManagerName: "Lapu Partner Mgr",
+      sharePercent: 60,
+      status: "ACTIVE",
+      createdAt: past(10000),
+      updatedAt: past(10000),
+    })
+  );
+  await assertFails(opsMgrDb.collection("pisowifi_partners").doc(partnerUid).get());
+  await assertFails(
+    pmCebuDb.collection("pisowifi_partners").doc(partnerUid).update({
+      sharePercent: 55,
+      updatedAt: past(8000),
+    })
+  );
+
+  // 3. Partner Manager CANNOT self-reassign/segregate a partner to another manager or branch; Co-Admin CAN segregate to Cebu
+  await assertFails(
+    pmLapuDb.collection("pisowifi_partners").doc(partnerUid).update({
+      assignedManagerEmail: pmCebuEmail,
+      branchId: "br_cebu_seg",
+      departmentId: "pdept_cebu_seg",
+      updatedAt: past(7000),
+    })
+  );
+  await assertSucceeds(
+    coAdminDb.collection("pisowifi_partners").doc(partnerUid).update({
+      assignedManagerEmail: pmCebuEmail,
+      assignedManagerName: "Cebu Partner Mgr",
+      branchId: "br_cebu_seg",
+      branchName: "Cebu Mainland Hub",
+      departmentId: "pdept_cebu_seg",
+      cityArea: "Cebu City",
+      updatedAt: past(6000),
+    })
+  );
+
+  // 4. After segregation, Cebu Partner Manager owns the partner and Lapu Partner Manager no longer can mutate it
+  await assertSucceeds(
+    pmCebuDb.collection("pisowifi_partners").doc(partnerUid).update({
+      sharePercent: 65,
+      updatedAt: past(5000),
+    })
+  );
+  await assertFails(
+    pmLapuDb.collection("pisowifi_partners").doc(partnerUid).update({
+      sharePercent: 50,
+      updatedAt: past(4000),
+    })
+  );
+});
+
+test("Visitor sessions track unauthenticated Web guests and authenticated users while restricting read/list/delete to Admin & Co-Admin", async () => {
+  await seedAdminDoc();
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const custDb = testEnv.authenticatedContext(CUSTOMER_UID).firestore();
+  const otherDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const coAdminUid = "co_admin_vis_01";
+  const coAdminEmail = "coadmin.vis@wifast.ph";
+  const coAdminDb = testEnv.authenticatedContext(coAdminUid, {
+    email: coAdminEmail,
+    email_verified: true,
+  }).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("co_admins").doc("coadmin_vis_wifast_ph").set({
+      email: coAdminEmail,
+      displayName: "Co-Admin Visitor Monitor",
+      notes: "Active",
+      status: "ACTIVE",
+      createdBy: ADMIN_UID,
+      createdAt: past(20000),
+      updatedAt: past(20000),
+    });
+  });
+
+  const startedAt = Date.now() - 60_000;
+  const guestSessionId = "web_guest_001";
+
+  // 1. Unauthenticated Web Guest can create and update their own WEB GUEST session
+  await assertSucceeds(
+    anonDb.collection("visitor_sessions").doc(guestSessionId).set({
+      sessionId: guestSessionId,
+      visitorUid: "",
+      visitorName: "Guest Visitor",
+      visitorRole: "GUEST",
+      platform: "WEB",
+      surface: "STOREFRONT",
+      activeTab: "public-storefront",
+      cityArea: "",
+      language: "en",
+      status: "ONLINE",
+      deviceSummary: "Desktop Web Browser",
+      startedAtMillis: startedAt,
+      lastSeenAtMillis: startedAt + 5_000,
+      createdAt: past(15000),
+      updatedAt: past(15000),
+    })
+  );
+  await assertSucceeds(
+    anonDb.collection("visitor_sessions").doc(guestSessionId).update({
+      surface: "AUTH",
+      activeTab: "sign-in",
+      status: "IDLE",
+      lastSeenAtMillis: startedAt + 10_000,
+      updatedAt: past(10000),
+    })
+  );
+
+  // Unauthenticated cannot spoof non-WEB platform, ADMIN role, or read/list/delete sessions
+  await assertFails(
+    anonDb.collection("visitor_sessions").doc("android_spoof_001").set({
+      sessionId: "android_spoof_001",
+      visitorUid: "",
+      visitorName: "Guest Visitor",
+      visitorRole: "GUEST",
+      platform: "ANDROID",
+      surface: "STOREFRONT",
+      status: "ONLINE",
+      startedAtMillis: startedAt,
+      lastSeenAtMillis: startedAt,
+      createdAt: past(10000),
+      updatedAt: past(10000),
+    })
+  );
+  await assertFails(
+    anonDb.collection("visitor_sessions").doc("web_spoof_admin").set({
+      sessionId: "web_spoof_admin",
+      visitorUid: "",
+      visitorName: "Admin Spoof",
+      visitorRole: "ADMIN",
+      platform: "WEB",
+      surface: "ADMIN_DASHBOARD",
+      status: "ONLINE",
+      startedAtMillis: startedAt,
+      lastSeenAtMillis: startedAt,
+      createdAt: past(10000),
+      updatedAt: past(10000),
+    })
+  );
+  await assertFails(anonDb.collection("visitor_sessions").doc(guestSessionId).get());
+  await assertFails(anonDb.collection("visitor_sessions").get());
+  await assertFails(anonDb.collection("visitor_sessions").doc(guestSessionId).delete());
+
+  // 2. Customer can claim their empty-UID Web guest session on sign-in and create Android/Windows sessions
+  await assertSucceeds(
+    custDb.collection("visitor_sessions").doc(guestSessionId).update({
+      visitorUid: CUSTOMER_UID,
+      visitorName: "Maria Santos",
+      visitorRole: "CUSTOMER",
+      surface: "CUSTOMER_WORKSPACE",
+      activeTab: "repairs",
+      status: "ONLINE",
+      lastSeenAtMillis: startedAt + 20_000,
+      updatedAt: past(5000),
+    })
+  );
+  await assertSucceeds(
+    custDb.collection("visitor_sessions").doc(`and_${CUSTOMER_UID}_1`).set({
+      sessionId: `and_${CUSTOMER_UID}_1`,
+      visitorUid: CUSTOMER_UID,
+      visitorName: "Maria Santos",
+      visitorRole: "CUSTOMER",
+      platform: "ANDROID",
+      surface: "CUSTOMER_WORKSPACE",
+      activeTab: "HOME",
+      cityArea: "Quezon City",
+      language: "tl",
+      status: "ONLINE",
+      deviceSummary: "Android App",
+      startedAtMillis: startedAt,
+      lastSeenAtMillis: startedAt + 25_000,
+      createdAt: past(5000),
+      updatedAt: past(5000),
+    })
+  );
+
+  // Customer cannot impersonate ADMIN/MANAGER role, read other user's session, or list all visitor sessions
+  await assertFails(
+    custDb.collection("visitor_sessions").doc(`and_${CUSTOMER_UID}_bad`).set({
+      sessionId: `and_${CUSTOMER_UID}_bad`,
+      visitorUid: CUSTOMER_UID,
+      visitorName: "Maria Santos",
+      visitorRole: "ADMIN",
+      platform: "ANDROID",
+      surface: "ADMIN_DASHBOARD",
+      status: "ONLINE",
+      startedAtMillis: startedAt,
+      lastSeenAtMillis: startedAt,
+      createdAt: past(5000),
+      updatedAt: past(5000),
+    })
+  );
+  await assertFails(custDb.collection("visitor_sessions").get());
+  await assertFails(otherDb.collection("visitor_sessions").doc(guestSessionId).get());
+  await assertFails(otherDb.collection("visitor_sessions").doc(guestSessionId).delete());
+
+  // 3. Primary Admin & Active Co-Admin can list/get all sessions and clear offline sessions
+  await assertSucceeds(adminDb.collection("visitor_sessions").get());
+  await assertSucceeds(coAdminDb.collection("visitor_sessions").get());
+  await assertSucceeds(coAdminDb.collection("visitor_sessions").doc(guestSessionId).get());
+  await assertSucceeds(adminDb.collection("visitor_sessions").doc(guestSessionId).delete());
+});
+
+
+
+
+
 
 
 

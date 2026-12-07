@@ -57,8 +57,18 @@ import {
   isPartnerHighRisk,
   shouldTriggerAutoPayout,
   formatActionableErrorWithNextStep,
+  shouldReturnJobToOpenOnScheduleChange,
+  resolvePartnerAssignmentForArea,
+  getEffectiveVisitorState,
   PISOWIFI_PARTNER_AGREEMENT_TEXT
 } from "/shared-logic.mjs";
+
+function assertAdminActor(actorRole, actionLabel = "modify this configuration") {
+  const roleUpper = String(actorRole || "").trim().toUpperCase();
+  if (roleUpper !== "ADMIN" && roleUpper !== "CO_ADMIN") {
+    throw new Error(`Permission denied: Only Admin or Co-Admin can ${actionLabel}.`);
+  }
+}
 
 const app = initializeApp(FIREBASE_CONFIG);
 export const auth = getAuth(app);
@@ -1714,6 +1724,9 @@ export function subscribePrivilegedStreams({ isAdmin, isManager }, handlers) {
     unsubs.push(
       onSnapshot(collection(db, "co_admins"), (snap) => handlers.onAllCoAdmins(mapSnapshotList(snap)), handlers.onError)
     );
+    unsubs.push(
+      onSnapshot(collection(db, "visitor_sessions"), (snap) => handlers.onVisitorSessions?.(mapSnapshotList(snap)), handlers.onError)
+    );
   }
 
   return () => unsubs.forEach((fn) => fn());
@@ -2738,12 +2751,13 @@ export async function deleteRepairJob(job, actorName, actorRole = "MANAGER") {
 
 export async function saveDepartment(
   deptId,
-  { name, description, serviceCategories, managerEmails, managerNames, maxManagers = 2, technicianIds = [], technicianNames = {}, maxTechnicians = 10, active = true },
+  { name, description, serviceCategories, serviceAreas = [], managerEmails, managerNames, maxManagers = 2, technicianIds = [], technicianNames = {}, maxTechnicians = 10, active = true },
   actorName,
   actorRole = "MANAGER"
 ) {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Not signed in.");
+  assertAdminActor(actorRole, "create or update departments");
   const cleanName = String(name || "").trim();
   if (cleanName.length < 2 || cleanName.length > 80) throw new Error("Department name must be 2–80 characters.");
   const safeMax = Math.min(20, Math.max(2, Math.trunc(Number(maxManagers) || 2)));
@@ -2756,10 +2770,12 @@ export async function saveDepartment(
   const docRef = deptId ? doc(db, "departments", deptId) : doc(collection(db, "departments"));
   const existing = await getDoc(docRef);
   const batch = writeBatch(db);
+  const cleanAreas = [...new Set((serviceAreas || []).map((a) => String(a || "").trim().slice(0, 60)).filter(Boolean))].slice(0, 30);
   const payload = {
     name: cleanName,
     description: String(description || "").trim().slice(0, 300),
     serviceCategories: (serviceCategories || []).slice(0, 25),
+    serviceAreas: cleanAreas,
     managerEmails: cleanEmails,
     managerNames: managerNames || {},
     maxManagers: safeMax,
@@ -2778,8 +2794,8 @@ export async function saveDepartment(
   }
   batch.set(doc(collection(db, "audit_logs")), {
     actorId: uid,
-    actorName: String(actorName || "Staff").slice(0, 80),
-    actorRole,
+    actorName: String(actorName || "Admin").slice(0, 80),
+    actorRole: "ADMIN",
     action: existing.exists() ? "DEPARTMENT_UPDATED" : "DEPARTMENT_CREATED",
     targetType: "DEPARTMENT",
     targetId: docRef.id,
@@ -2792,12 +2808,13 @@ export async function saveDepartment(
 export async function deleteDepartment(dept, actorName, actorRole = "MANAGER") {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Not signed in.");
+  assertAdminActor(actorRole, "delete departments");
   const batch = writeBatch(db);
   batch.delete(doc(db, "departments", dept.id));
   batch.set(doc(collection(db, "audit_logs")), {
     actorId: uid,
-    actorName: String(actorName || "Staff").slice(0, 80),
-    actorRole,
+    actorName: String(actorName || "Admin").slice(0, 80),
+    actorRole: "ADMIN",
     action: "DEPARTMENT_DELETED",
     targetType: "DEPARTMENT",
     targetId: dept.id,
@@ -3679,7 +3696,13 @@ export async function adminDeleteRepairCategory(category, adminName) {
 
 export async function updateJobScheduleAndRemarks(
   job,
-  { scheduleStatus = "ON_SCHEDULE", preferredSchedule = "", scheduleRemarks = "" },
+  {
+    scheduleStatus = "ON_SCHEDULE",
+    preferredSchedule = "",
+    scheduleRemarks = "",
+    preferredDateMillis = 0,
+    rescheduledByCustomer = false
+  },
   actorName,
   actorRole = "TECHNICIAN"
 ) {
@@ -3690,27 +3713,75 @@ export async function updateJobScheduleAndRemarks(
     : "ON_SCHEDULE";
   const cleanSched = String(preferredSchedule || job.preferredSchedule || "").trim().slice(0, 120);
   const cleanRemarks = String(scheduleRemarks || "").trim().slice(0, 500);
+  const returnToOpen = shouldReturnJobToOpenOnScheduleChange(
+    actorRole,
+    safeStatus,
+    rescheduledByCustomer
+  );
+  if (returnToOpen && !cleanRemarks) {
+    throw new Error(`Please enter remarks explaining why the job order is ${safeStatus.toLowerCase()}.`);
+  }
+  const summaryNote = `[${safeStatus.replace(/_/g, " ")}] ${rescheduledByCustomer ? "Rescheduled by customer • " : ""}${cleanSched || "Flexible"}${cleanRemarks ? ` — Remarks: ${cleanRemarks}` : ""}${returnToOpen ? " • Returned to Open Jobs Board" : ""}`.slice(0, 1000);
 
-  const batch = writeBatch(db);
-  batch.update(doc(db, "repair_jobs", job.id), {
+  const updates = {
     scheduleStatus: safeStatus,
     preferredSchedule: cleanSched,
     scheduleRemarks: cleanRemarks,
-    rescheduledByCustomer: false,
+    rescheduledByCustomer: Boolean(rescheduledByCustomer),
+    latestNotes: summaryNote,
     updatedAt: serverTimestamp()
-  });
+  };
+  if (Number(preferredDateMillis) > 0) {
+    updates.preferredDateMillis = Number(preferredDateMillis);
+  }
+  if (returnToOpen) {
+    updates.status = "OPEN";
+    updates.technicianId = "";
+    updates.technicianName = "";
+    updates.requestedTechnicianId = "";
+    updates.requestedTechnicianName = "";
+    updates.managerApprovalStatus = "NONE";
+    updates.fieldTrackingStatus = "NONE";
+    updates.fieldTrackingNote = "";
+    if (job.customerId) {
+      updates.memberUids = [job.customerId];
+    }
+  }
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, "repair_jobs", job.id), updates);
+  if (returnToOpen && job.customerId) {
+    batch.update(doc(db, "repair_jobs", job.id, "private", "contact"), {
+      memberUids: [job.customerId],
+      updatedAt: serverTimestamp()
+    });
+  }
   if (job.customerId && job.customerId !== uid) {
     batch.set(doc(collection(db, "notifications")), {
       recipientId: job.customerId,
-      title: `Schedule Update: ${safeStatus.replace(/_/g, " ")} (${job.jobCode})`.slice(0, 120),
-      body: (cleanRemarks || `Preferred schedule updated to ${cleanSched || "current slot"}.`).slice(0, 400),
-      type: "PROGRESS_UPDATE",
+      title: (returnToOpen
+        ? `${safeStatus.replace(/_/g, " ")} — Returned to Open Jobs (${job.jobCode})`
+        : `Schedule Update: ${safeStatus.replace(/_/g, " ")} (${job.jobCode})`
+      ).slice(0, 120),
+      body: summaryNote.slice(0, 400),
+      type: returnToOpen ? "NEW_JOB_OPEN" : "PROGRESS_UPDATE",
       relatedJobId: job.id,
       read: false,
       createdAt: serverTimestamp()
     });
   }
-  if (job.technicianId && job.technicianId !== uid) {
+  if (returnToOpen && job.assignedByManagerId && job.assignedByManagerId !== uid && job.assignedByManagerId !== job.customerId) {
+    batch.set(doc(collection(db, "notifications")), {
+      recipientId: job.assignedByManagerId,
+      title: `${job.jobCode} returned to Open Jobs`.slice(0, 120),
+      body: summaryNote.slice(0, 400),
+      type: "NEW_JOB_OPEN",
+      relatedJobId: job.id,
+      read: false,
+      createdAt: serverTimestamp()
+    });
+  }
+  if (!returnToOpen && job.technicianId && job.technicianId !== uid) {
     batch.set(doc(collection(db, "notifications")), {
       recipientId: job.technicianId,
       title: `Dispatch Schedule Update (${job.jobCode})`.slice(0, 120),
@@ -3722,6 +3793,7 @@ export async function updateJobScheduleAndRemarks(
     });
   }
   await batch.commit();
+  return { returnedToOpen: returnToOpen };
 }
 
 export async function managerMarkJobCompleted(job, actorName, actorRole = "MANAGER", notes = "") {
@@ -4128,25 +4200,38 @@ export async function managerCreateTechnicianAccount(
 
 export async function saveBranch(
   branchId,
-  { name, cityArea, address = "", contactPhone = "", latitude = 14.5995, longitude = 120.9842, active = true },
-  actorName = "Manager",
+  { name, cityArea, coverageAreas = null, partnerManagerEmails = [], address = "", contactPhone = "", latitude = 14.5995, longitude = 120.9842, active = true },
+  actorName = "Admin",
   actorRole = "MANAGER"
 ) {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Not signed in.");
+  assertAdminActor(actorRole, "create or update branches and area coverage");
   const cleanName = String(name || "").trim().slice(0, 100);
   const cleanArea = String(cityArea || "").trim().slice(0, 100);
   if (cleanName.length < 2 || cleanArea.length < 2) {
     throw new Error("Branch name and covered city/area are required.");
   }
+  const parsedAreas = Array.isArray(coverageAreas)
+    ? coverageAreas.map((a) => String(a || "").trim()).filter(Boolean)
+    : cleanArea
+        .split(",")
+        .map((a) => a.trim())
+        .filter(Boolean);
+  if (parsedAreas.length === 0) parsedAreas.push(cleanArea);
+  const cleanPartnerMgrs = [
+    ...new Set((Array.isArray(partnerManagerEmails) ? partnerManagerEmails : []).map((e) => String(e || "").trim().toLowerCase()).filter((e) => e.includes("@")))
+  ].slice(0, 20);
   const ref = branchId ? doc(db, "branches", branchId) : doc(collection(db, "branches"));
-  const safeRole = actorRole === "ADMIN" ? "ADMIN" : "MANAGER";
+  const safeRole = "ADMIN";
   const batch = writeBatch(db);
   batch.set(
     ref,
     {
       name: cleanName,
-      cityArea: cleanArea,
+      cityArea: parsedAreas[0] || cleanArea,
+      coverageAreas: parsedAreas.slice(0, 20),
+      partnerManagerEmails: cleanPartnerMgrs,
       address: String(address || "").trim().slice(0, 240),
       contactPhone: String(contactPhone || "").trim().slice(0, 30),
       latitude: Number.isFinite(Number(latitude)) ? Number(latitude) : 14.5995,
@@ -4164,16 +4249,17 @@ export async function saveBranch(
     action: "BRANCH_SAVED",
     targetType: "BRANCH",
     targetId: ref.id,
-    summary: `Saved branch ${cleanName} (${cleanArea})`.slice(0, 500),
+    summary: `Saved branch ${cleanName} (${parsedAreas.join(", ")})`.slice(0, 500),
     createdAt: serverTimestamp()
   });
   await batch.commit();
 }
 
-export async function deleteBranch(branch, actorName = "Manager", actorRole = "MANAGER") {
+export async function deleteBranch(branch, actorName = "Admin", actorRole = "MANAGER") {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Not signed in.");
-  const safeRole = actorRole === "ADMIN" ? "ADMIN" : "MANAGER";
+  assertAdminActor(actorRole, "delete branches or area coverage");
+  const safeRole = "ADMIN";
   const batch = writeBatch(db);
   batch.delete(doc(db, "branches", branch.id));
   batch.set(doc(collection(db, "audit_logs")), {
@@ -4247,18 +4333,22 @@ export async function deleteRecurringRepair(recId) {
 
 export async function savePartnerDepartment(
   deptId,
-  { name, description = "", managerEmails = [] },
-  actorName = "Manager",
+  { name, description = "", managerEmails = [], coverageAreas = [], branchId = "", branchName = "", active = true },
+  actorName = "Admin",
   actorRole = "MANAGER"
 ) {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Not signed in.");
+  assertAdminActor(actorRole, "create or update partner departments and area coverage");
   const cleanName = String(name || "").trim().slice(0, 80);
   if (cleanName.length < 2) throw new Error("Partner department name must be at least 2 characters.");
   const ref = deptId ? doc(db, "partner_departments", deptId) : doc(collection(db, "partner_departments"));
-  const safeRole = actorRole === "ADMIN" ? "ADMIN" : "MANAGER";
+  const safeRole = "ADMIN";
   const emails = Array.isArray(managerEmails)
-    ? managerEmails.map((e) => String(e).trim().toLowerCase()).filter(Boolean)
+    ? [...new Set(managerEmails.map((e) => String(e).trim().toLowerCase()).filter((e) => e.includes("@")))]
+    : [];
+  const areas = Array.isArray(coverageAreas)
+    ? [...new Set(coverageAreas.map((a) => String(a || "").trim().slice(0, 60)).filter(Boolean))].slice(0, 30)
     : [];
   const batch = writeBatch(db);
   batch.set(
@@ -4267,6 +4357,10 @@ export async function savePartnerDepartment(
       name: cleanName,
       description: String(description || "").trim().slice(0, 240),
       managerEmails: emails,
+      coverageAreas: areas,
+      branchId: String(branchId || "").trim().slice(0, 80),
+      branchName: String(branchName || "").trim().slice(0, 100),
+      active: Boolean(active),
       updatedBy: uid,
       updatedAt: serverTimestamp()
     },
@@ -4293,6 +4387,13 @@ export async function grantOrCreatePisoWifiPartner(
     partnerCode = "",
     cityArea = "Metro Manila",
     departmentId = "",
+    branchId = "",
+    branchName = "",
+    assignedManagerEmail = "",
+    assignedManagerName = "",
+    partnerDepartments = [],
+    branches = [],
+    partnerManagers = [],
     sharePercent = 60,
     baseServiceFeeCentavos = 50000,
     paymentCycle = "MONTHLY",
@@ -4314,7 +4415,28 @@ export async function grantOrCreatePisoWifiPartner(
   const code = String(partnerCode || generatePartnerCodeForUid(targetUid)).trim().toUpperCase().slice(0, 24);
   const partnerRef = doc(db, "pisowifi_partners", targetUid);
   const existing = await getDoc(partnerRef);
-  const safeRole = actorRole === "ADMIN" ? "ADMIN" : "MANAGER";
+  const safeRole = actorRole === "ADMIN" || actorRole === "CO_ADMIN" ? "ADMIN" : "MANAGER";
+  const areaAssignment = resolvePartnerAssignmentForArea({
+    cityArea,
+    partnerDepartments,
+    branches,
+    partnerManagers
+  });
+  const callerEmail = String(auth.currentUser?.email || "").trim().toLowerCase();
+  const effectiveDeptId = String(departmentId || areaAssignment.departmentId || "").trim().slice(0, 80);
+  const effectiveBranchId = String(branchId || areaAssignment.branchId || "").trim().slice(0, 80);
+  const effectiveBranchName = String(branchName || areaAssignment.branchName || "").trim().slice(0, 100);
+  const effectiveMgrEmail = String(
+    assignedManagerEmail || areaAssignment.assignedManagerEmail || (safeRole !== "ADMIN" ? callerEmail : "")
+  )
+    .trim()
+    .toLowerCase()
+    .slice(0, 120);
+  const effectiveMgrName = String(
+    assignedManagerName || areaAssignment.assignedManagerName || (safeRole !== "ADMIN" && effectiveMgrEmail === callerEmail ? actorName : "")
+  )
+    .trim()
+    .slice(0, 80);
 
   const payload = {
     partnerId: targetUid,
@@ -4323,7 +4445,11 @@ export async function grantOrCreatePisoWifiPartner(
     ownerName: String(ownerName || "Partner").trim().slice(0, 80),
     partnerCode: code,
     cityArea: String(cityArea || "Metro Manila").trim().slice(0, 100),
-    departmentId: String(departmentId || "").trim().slice(0, 80),
+    departmentId: effectiveDeptId,
+    branchId: effectiveBranchId,
+    branchName: effectiveBranchName,
+    assignedManagerEmail: effectiveMgrEmail,
+    assignedManagerName: effectiveMgrName,
     sharePercent: Math.min(95, Math.max(5, Number(sharePercent) || 60)),
     baseServiceFeeCentavos: Math.max(0, Math.trunc(Number(baseServiceFeeCentavos) || 0)),
     paymentCycle: paymentCycle === "WEEKLY" || paymentCycle === "BIWEEKLY" ? paymentCycle : "MONTHLY",
@@ -4470,7 +4596,7 @@ export async function updatePartnerFinancialConfig(
 ) {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error("Not signed in.");
-  const safeRole = actorRole === "ADMIN" ? "ADMIN" : "MANAGER";
+  const safeRole = actorRole === "ADMIN" || actorRole === "CO_ADMIN" ? "ADMIN" : "MANAGER";
   const payload = {
     sharePercent: Math.min(95, Math.max(5, Number(sharePercent ?? partner.sharePercent ?? 60))),
     baseServiceFeeCentavos: Math.max(0, Math.trunc(Number(baseServiceFeeCentavos ?? partner.baseServiceFeeCentavos ?? 0))),
@@ -4479,7 +4605,7 @@ export async function updatePartnerFinancialConfig(
     payoutMilestoneCentavos: Math.max(10000, Math.trunc(Number(payoutMilestoneCentavos ?? partner.payoutMilestoneCentavos ?? 500000))),
     minRatingForAutoPayout: Math.min(5, Math.max(1, Number(minRatingForAutoPayout ?? partner.minRatingForAutoPayout ?? 4.2))),
     status: status === "SUSPENDED" ? "SUSPENDED" : "ACTIVE",
-    departmentId: departmentId !== undefined ? String(departmentId).slice(0, 80) : partner.departmentId || "",
+    departmentId: safeRole === "ADMIN" && departmentId !== undefined ? String(departmentId).slice(0, 80) : partner.departmentId || "",
     updatedAt: serverTimestamp()
   };
   payload.highRiskStatus = isPartnerHighRisk(partner, payload.highRiskThresholdCentavos);
@@ -4621,6 +4747,163 @@ export async function emitActionableErrorNotification(title, errOrMessage) {
     // Ignore notification write errors during offline/auth errors
   }
 }
+
+export async function adminSegregatePisoWifiPartner(
+  partner,
+  {
+    assignedManagerEmail = "",
+    assignedManagerName = "",
+    assignedManagerUid = "",
+    branchId = "",
+    branchName = "",
+    departmentId = "",
+    cityArea = ""
+  },
+  actorName = "Admin",
+  actorRole = "ADMIN"
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Not signed in.");
+  assertAdminActor(actorRole, "segregate PisoWiFi partners to Partner Managers and branches");
+  if (!partner?.id) throw new Error("Select a valid PisoWiFi partner record.");
+
+  const cleanMgrEmail = String(assignedManagerEmail || "").trim().toLowerCase().slice(0, 120);
+  const cleanMgrName = String(assignedManagerName || "").trim().slice(0, 80);
+  const cleanBranchId = String(branchId || "").trim().slice(0, 80);
+  const cleanBranchName = String(branchName || "").trim().slice(0, 100);
+  const cleanDeptId = String(departmentId || "").trim().slice(0, 80);
+  const cleanArea = String(cityArea || partner.cityArea || "").trim().slice(0, 100);
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, "pisowifi_partners", partner.id), {
+    assignedManagerEmail: cleanMgrEmail,
+    assignedManagerName: cleanMgrName,
+    branchId: cleanBranchId,
+    branchName: cleanBranchName,
+    departmentId: cleanDeptId,
+    cityArea: cleanArea,
+    updatedAt: serverTimestamp()
+  });
+
+  if (assignedManagerUid) {
+    batch.set(doc(collection(db, "notifications")), {
+      recipientId: String(assignedManagerUid),
+      title: `Partner Assigned (${partner.partnerCode || partner.id})`,
+      body: `${actorName} assigned PisoWiFi partner ${partner.customerName || partner.ownerName || partner.partnerCode} (${cleanArea || "No area"}${cleanBranchName ? ` • ${cleanBranchName}` : ""}) to your management.`,
+      type: "PARTNER_SEGREGATED",
+      relatedJobId: "",
+      read: false,
+      createdAt: serverTimestamp()
+    });
+  }
+
+  batch.set(doc(collection(db, "audit_logs")), {
+    actorId: uid,
+    actorName: String(actorName || "Admin").slice(0, 80),
+    actorRole: "ADMIN",
+    action: "PARTNER_SEGREGATED",
+    targetType: "PISOWIFI_PARTNER",
+    targetId: partner.id,
+    summary: `Assigned partner ${partner.partnerCode || partner.id} -> Mgr: ${cleanMgrEmail || "Unassigned"}, Branch: ${cleanBranchName || cleanBranchId || "None"}`.slice(0, 500),
+    createdAt: serverTimestamp()
+  });
+  await batch.commit();
+}
+
+const createdDesktopVisitorSessionIds = new Set();
+
+export async function upsertVisitorSession({
+  sessionId,
+  visitorName = "WiFast Desktop User",
+  visitorRole = "CUSTOMER",
+  surface = "CUSTOMER_WORKSPACE",
+  activeTab = "",
+  cityArea = "",
+  language = "en",
+  status = "ONLINE",
+  deviceSummary = "Windows Desktop App",
+  startedAtMillis = Date.now()
+} = {}) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const cleanId = String(sessionId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
+  if (cleanId.length < 8) return;
+  const nowMs = Date.now();
+  const safeStarted = Math.min(nowMs, Math.max(1, Number(startedAtMillis || nowMs)));
+  const allowedRoles = new Set(["GUEST", "CUSTOMER", "TECHNICIAN", "MANAGER", "PARTNER_COLLECTOR", "CO_ADMIN", "ADMIN"]);
+  const rawRole = String(visitorRole || "CUSTOMER").trim().toUpperCase();
+  const safeRole = allowedRoles.has(rawRole) ? rawRole : "CUSTOMER";
+  const safeName = String(visitorName || "WiFast User").trim().slice(0, 80) || "WiFast User";
+  const rawStatus = String(status || "ONLINE").trim().toUpperCase();
+  const safeStatus = ["ONLINE", "IDLE", "OFFLINE"].includes(rawStatus) ? rawStatus : "ONLINE";
+  const docRef = doc(db, "visitor_sessions", cleanId);
+
+  const updatePayload = {
+    visitorUid: uid,
+    visitorName: safeName,
+    visitorRole: safeRole,
+    surface: String(surface || "CUSTOMER_WORKSPACE").trim().slice(0, 60) || "CUSTOMER_WORKSPACE",
+    activeTab: String(activeTab || "").trim().slice(0, 80),
+    cityArea: String(cityArea || "").trim().slice(0, 80),
+    language: String(language || "en").trim().slice(0, 16) || "en",
+    status: safeStatus,
+    deviceSummary: String(deviceSummary || "Windows Desktop App").trim().slice(0, 160),
+    lastSeenAtMillis: nowMs,
+    updatedAt: serverTimestamp()
+  };
+
+  const createPayload = {
+    ...updatePayload,
+    sessionId: cleanId,
+    platform: "WINDOWS",
+    startedAtMillis: safeStarted,
+    createdAt: serverTimestamp()
+  };
+
+  if (createdDesktopVisitorSessionIds.has(cleanId)) {
+    try {
+      await updateDoc(docRef, updatePayload);
+      return;
+    } catch (err) {
+      if (err?.code === "not-found") {
+        await setDoc(docRef, createPayload);
+        createdDesktopVisitorSessionIds.add(cleanId);
+        return;
+      }
+      throw err;
+    }
+  }
+
+  try {
+    await setDoc(docRef, createPayload);
+    createdDesktopVisitorSessionIds.add(cleanId);
+  } catch (err) {
+    if (err?.code === "permission-denied") {
+      await updateDoc(docRef, updatePayload);
+      createdDesktopVisitorSessionIds.add(cleanId);
+    } else {
+      throw err;
+    }
+  }
+}
+
+export async function adminClearOfflineVisitors(sessions = [], actorRole = "ADMIN") {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Not signed in.");
+  assertAdminActor(actorRole, "clear disconnected visitor logs");
+  const nowMs = Date.now();
+  const list = (Array.isArray(sessions) ? sessions : []).filter(
+    (s) => s?.id && getEffectiveVisitorState(s, nowMs) === "OFFLINE"
+  );
+  for (let i = 0; i < list.length; i += 400) {
+    const batch = writeBatch(db);
+    list.slice(i, i + 400).forEach((s) => batch.delete(doc(db, "visitor_sessions", s.id)));
+    await batch.commit();
+  }
+  return list.length;
+}
+
+
 
 
 

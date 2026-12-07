@@ -614,6 +614,32 @@
         "notes", "createdAt", "updatedAt"
       ]
     },
+    "VisitorSession": {
+      "title": "VisitorSession",
+      "description": "Real-time visitor presence heartbeat session across Web, Android, and Windows Desktop for Admin dashboard monitoring.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "visitorUid": { "type": "string" },
+        "visitorName": { "type": "string" },
+        "visitorRole": { "type": "string", "enum": ["GUEST", "CUSTOMER", "TECHNICIAN", "MANAGER", "PARTNER_COLLECTOR", "CO_ADMIN", "ADMIN"] },
+        "platform": { "type": "string", "enum": ["ANDROID", "WEB", "WINDOWS"] },
+        "surface": { "type": "string" },
+        "activeTab": { "type": "string" },
+        "cityArea": { "type": "string" },
+        "language": { "type": "string" },
+        "status": { "type": "string", "enum": ["ONLINE", "IDLE", "OFFLINE"] },
+        "deviceSummary": { "type": "string" },
+        "startedAtMillis": { "type": "integer" },
+        "lastSeenAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionId", "visitorUid", "visitorName", "visitorRole", "platform",
+        "surface", "status", "startedAtMillis", "lastSeenAtMillis", "createdAt", "updatedAt"
+      ]
+    },
     "Department": {
       "title": "Department",
       "description": "Operational repair department managed by managers and staffed by assigned technicians.",
@@ -915,6 +941,10 @@
     "/stage_surveys/{surveyId}": {
       "schema": { "type": "object" },
       "description": "Customer satisfaction surveys specifically for Quality Check and Pickup stages."
+    },
+    "/visitor_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/VisitorSession" },
+      "description": "Real-time visitor presence and active surface tracking for Admin Dashboard monitoring."
     }
   }
 }

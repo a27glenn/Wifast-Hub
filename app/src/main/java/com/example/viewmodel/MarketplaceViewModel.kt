@@ -8,7 +8,9 @@ import com.example.ai.WiFastAiAssistant
 import com.example.auth.PendingRegistrationData
 import com.example.data.MarketplaceRepository
 import com.example.model.*
+import com.example.util.CityDepartmentRouter
 import com.example.util.CsvReportGenerator
+import com.example.util.NotificationFilterHelper
 import com.example.util.RevenueAnalyticsHelper
 import com.example.util.RevenuePeriod
 import com.example.util.RevenueSummary
@@ -24,6 +26,7 @@ enum class WorkspaceMode(val title: String) {
     TECHNICIAN("Technician"),
     MANAGER("Manager"),
     PARTNER_MANAGER("Partner Manager"),
+    PARTNER_COLLECTOR("Collector Staff"),
     ADMIN("Admin")
 }
 
@@ -199,6 +202,9 @@ class MarketplaceViewModel(
     val myCoAdminRecord: StateFlow<CoAdminRecord?> =
         repository.observeMyCoAdminRecord(currentUserEmail).toSafeState(null, "myCoAdminRecord")
 
+    val myCollectorRecord: StateFlow<PartnerCollector?> =
+        repository.observeMyCollectorRecord(currentUserEmail).toSafeState(null, "myCollectorRecord")
+
     val isCoAdmin: StateFlow<Boolean> = combine(myCoAdminRecord, userProfile) { record, profile ->
         record?.isActive == true || profile?.role == UserRole.CO_ADMIN.name
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), false)
@@ -214,6 +220,10 @@ class MarketplaceViewModel(
         !admin && record?.isActive == true && record.isPartnerManager
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), false)
 
+    val isPartnerCollector: StateFlow<Boolean> = combine(myCollectorRecord, isAdmin, isPartnerManager) { col, admin, partnerMgr ->
+        !admin && !partnerMgr && col?.isActive == true
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), false)
+
     val isManager: StateFlow<Boolean> = combine(myManagerRecord, userProfile, isAdmin) { record, profile, admin ->
         val partnerMgr = !admin && record?.isActive == true && record.isPartnerManager
         !partnerMgr && (admin || record?.isActive == true || profile?.role == UserRole.MANAGER.name)
@@ -223,7 +233,11 @@ class MarketplaceViewModel(
         admin || manager
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), isBootstrapAdmin)
 
-    val isPartnerStaff: StateFlow<Boolean> = combine(isAdmin, isPartnerManager) { admin, partnerMgr ->
+    val isPartnerStaff: StateFlow<Boolean> = combine(isAdmin, isPartnerManager, isPartnerCollector) { admin, partnerMgr, collector ->
+        admin || partnerMgr || collector
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), isBootstrapAdmin)
+
+    val isPartnerManagementStaff: StateFlow<Boolean> = combine(isAdmin, isPartnerManager) { admin, partnerMgr ->
         admin || partnerMgr
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), isBootstrapAdmin)
 
@@ -233,9 +247,13 @@ class MarketplaceViewModel(
 
     init {
         viewModelScope.launch {
-            combine(isAdmin, myManagerRecord) { admin, record ->
-                Triple(admin, record?.isActive == true, record?.isPartnerManager == true)
-            }.collect { (admin, activeMgr, partnerMgr) ->
+            combine(isAdmin, myManagerRecord, myCollectorRecord) { admin, record, col ->
+                listOf(admin, record?.isActive == true, record?.isPartnerManager == true, col?.isActive == true)
+            }.collect { flags ->
+                val admin = flags[0]
+                val activeMgr = flags[1]
+                val partnerMgr = flags[2]
+                val activeCollector = flags[3]
                 if (!hasManuallySwitchedMode && !_needsRoleSelection.value) {
                     if (admin) {
                         _workspaceMode.value = WorkspaceMode.ADMIN
@@ -245,6 +263,8 @@ class MarketplaceViewModel(
                         } else {
                             WorkspaceMode.MANAGER
                         }
+                    } else if (activeCollector) {
+                        _workspaceMode.value = WorkspaceMode.PARTNER_COLLECTOR
                     }
                 }
             }
@@ -360,16 +380,6 @@ class MarketplaceViewModel(
             .map { list -> list.sortedByDescending { it.createdAt?.seconds ?: 0L } }
             .toSafeState(emptyList(), "technicianReviews")
 
-    // Notifications
-    val notifications: StateFlow<List<AppNotification>> =
-        repository.observeNotifications(currentUserId)
-            .map { list -> list.sortedByDescending { it.createdAt?.seconds ?: 0L } }
-            .toSafeState(emptyList(), "notifications")
-
-    val unreadNotificationCount: StateFlow<Int> =
-        notifications.map { list -> list.count { !it.read } }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), 0)
-
     // Admin & Manager Monitoring streams
     val allUsers: StateFlow<List<UserProfile>> = isAnyStaff.flatMapLatest { allowed ->
         if (allowed) repository.observeAllUsers() else flowOf(emptyList())
@@ -426,6 +436,11 @@ class MarketplaceViewModel(
         else flowOf(emptyList())
     }.toSafeState(emptyList(), "allCoAdmins")
 
+    val visitorSessions: StateFlow<List<VisitorSession>> = isAdmin.flatMapLatest { admin ->
+        if (admin) repository.observeVisitorSessions().map { l -> l.sortedByDescending { it.lastSeenAtMillis } }
+        else flowOf(emptyList())
+    }.toSafeState(emptyList(), "visitorSessions")
+
     // Product Marketplace & Departments streams
     val products: StateFlow<List<ProductItem>> =
         repository.observeAllProducts()
@@ -449,6 +464,43 @@ class MarketplaceViewModel(
                 flowOf(emptyList())
             }
         }.toSafeState(emptyList(), "allProductOrders")
+
+    // Notifications (strictly scoped by workspace & customer ownership)
+    val notifications: StateFlow<List<AppNotification>> =
+        combine(
+            repository.observeNotifications(currentUserId),
+            _workspaceMode,
+            customerJobs,
+            allJobs,
+            customerProductOrders,
+            allProductOrders
+        ) { args ->
+            @Suppress("UNCHECKED_CAST")
+            val rawList = args[0] as List<AppNotification>
+            val mode = args[1] as WorkspaceMode
+            @Suppress("UNCHECKED_CAST")
+            val custJobsState = args[2] as UiState<List<RepairJob>>
+            @Suppress("UNCHECKED_CAST")
+            val staffJobs = args[3] as List<RepairJob>
+            @Suppress("UNCHECKED_CAST")
+            val custOrders = args[4] as List<ProductOrder>
+            @Suppress("UNCHECKED_CAST")
+            val staffOrders = args[5] as List<ProductOrder>
+            val custJobs = (custJobsState as? UiState.Success)?.data.orEmpty()
+            NotificationFilterHelper.filterForWorkspace(
+                notifications = rawList.sortedByDescending { it.createdAt?.seconds ?: 0L },
+                workspaceModeName = mode.name,
+                currentUserId = currentUserId,
+                customerJobs = custJobs,
+                allJobs = staffJobs,
+                customerOrders = custOrders,
+                allOrders = staffOrders
+            )
+        }.toSafeState(emptyList(), "notifications")
+
+    val unreadNotificationCount: StateFlow<Int> =
+        notifications.map { list -> list.count { !it.read } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), 0)
 
     val departments: StateFlow<List<Department>> =
         repository.observeDepartments()
@@ -657,7 +709,7 @@ class MarketplaceViewModel(
         }.toSafeState(emptyList(), "allPartnerSalesLogs")
 
     val allPartnerPayouts: StateFlow<List<PartnerPayout>> =
-        isPartnerStaff.flatMapLatest { allowed ->
+        isPartnerManagementStaff.flatMapLatest { allowed ->
             if (allowed) {
                 repository.observeAllPartnerPayouts()
                     .map { list -> list.sortedByDescending { it.createdAt?.seconds ?: 0L } }
@@ -667,7 +719,7 @@ class MarketplaceViewModel(
         }.toSafeState(emptyList(), "allPartnerPayouts")
 
     val partnerDepartments: StateFlow<List<PartnerDepartment>> =
-        isPartnerStaff.flatMapLatest { allowed ->
+        isPartnerManagementStaff.flatMapLatest { allowed ->
             if (allowed) {
                 repository.observePartnerDepartments()
                     .map { list -> list.sortedBy { it.name.lowercase() } }
@@ -675,6 +727,30 @@ class MarketplaceViewModel(
                 flowOf(emptyList())
             }
         }.toSafeState(emptyList(), "partnerDepartments")
+
+    val partnerCollectors: StateFlow<List<PartnerCollector>> =
+        isPartnerStaff.flatMapLatest { allowed ->
+            if (allowed) {
+                repository.observePartnerCollectors()
+                    .map { list -> list.sortedBy { it.slotNumber } }
+            } else {
+                flowOf(emptyList())
+            }
+        }.toSafeState(emptyList(), "partnerCollectors")
+
+    val allPartnerCollections: StateFlow<List<PartnerCollectionRecord>> =
+        isPartnerStaff.flatMapLatest { allowed ->
+            if (allowed) {
+                repository.observeAllPartnerCollections()
+                    .map { list ->
+                        list.sortedByDescending {
+                            maxOf(it.collectedDateMillis, it.scheduledDateMillis, (it.createdAt?.seconds ?: 0L) * 1000L)
+                        }
+                    }
+            } else {
+                flowOf(emptyList())
+            }
+        }.toSafeState(emptyList(), "allPartnerCollections")
 
     val myPartnerSalesLogs: StateFlow<List<PartnerSalesLog>> =
         repository.observeMyPartnerSalesLogs(currentUserId)
@@ -685,6 +761,15 @@ class MarketplaceViewModel(
         repository.observeMyPartnerPayouts(currentUserId)
             .map { list -> list.sortedByDescending { it.createdAt?.seconds ?: 0L } }
             .toSafeState(emptyList(), "myPartnerPayouts")
+
+    val myPartnerCollections: StateFlow<List<PartnerCollectionRecord>> =
+        repository.observeMyPartnerCollections(currentUserId)
+            .map { list ->
+                list.sortedByDescending {
+                    maxOf(it.collectedDateMillis, it.scheduledDateMillis, (it.createdAt?.seconds ?: 0L) * 1000L)
+                }
+            }
+            .toSafeState(emptyList(), "myPartnerCollections")
 
     fun observeJobMessagesFlow(jobId: String): Flow<List<ChatMessage>> {
         if (jobId.isBlank()) return flowOf(emptyList())
@@ -807,8 +892,15 @@ class MarketplaceViewModel(
             postFeedback("PisoWiFi Partner Manager account required.", isError = true)
             return
         }
+        if (mode == WorkspaceMode.PARTNER_COLLECTOR && !isAdmin.value && !isPartnerCollector.value) {
+            postFeedback("Dedicated Collector Staff account required.", isError = true)
+            return
+        }
         hasManuallySwitchedMode = true
+        _rolePickerError.value = null
+        _needsRoleSelection.value = false
         _workspaceMode.value = mode
+        onRoleSelectionCompleted()
     }
 
     fun selectJob(jobId: String?) {
@@ -891,11 +983,14 @@ class MarketplaceViewModel(
             _isBusy.value = true
             val displayName = userProfile.value?.displayName?.ifBlank { currentUserName } ?: currentUserName
             val settings = platformSettings.value
-            val resolvedDeptId = departmentId.ifBlank {
-                departments.value.firstOrNull { dept ->
-                    dept.active && dept.serviceCategories.any { it.equals(category, ignoreCase = true) }
-                }?.id ?: ""
-            }
+            val resolvedDeptId = CityDepartmentRouter.resolveDepartmentAndBranchForRepair(
+                cityArea = cityArea,
+                fullAddress = fullAddress,
+                category = category,
+                departments = departments.value,
+                branches = branches.value,
+                explicitDepartmentId = departmentId
+            ).departmentId
             val effectiveRefCode = referralCodeInput.ifBlank {
                 userProfile.value?.referredByCode?.takeIf { it.isNotBlank() } ?: _pendingReferralCode.value
             }
@@ -1085,8 +1180,9 @@ class MarketplaceViewModel(
         rescheduledByCustomer: Boolean,
         remarks: String
     ) {
-        launchMutation("Job schedule & remarks updated (${scheduleStatus.label}).") {
-            repository.updateJobScheduleAndRemarksAsTechnician(
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.updateJobScheduleAndRemarksAsTechnician(
                 job = job,
                 scheduleStatus = scheduleStatus,
                 preferredDateMillis = preferredDateMillis,
@@ -1094,6 +1190,19 @@ class MarketplaceViewModel(
                 rescheduledByCustomer = rescheduledByCustomer,
                 remarks = remarks
             )
+            _isBusy.value = false
+            result.onSuccess { returnedToOpen ->
+                if (returnedToOpen) {
+                    postFeedback("${job.jobCode} (${scheduleStatus.label}) returned to Open Jobs Board.")
+                    if (_selectedJobId.value == job.id) {
+                        _selectedJobId.value = null
+                    }
+                } else {
+                    postFeedback("Job schedule & remarks updated (${scheduleStatus.label}).")
+                }
+            }.onFailure { err ->
+                postFeedback(err.localizedMessage ?: "Failed to update job schedule & remarks.", isError = true)
+            }
         }
     }
 
@@ -1142,7 +1251,7 @@ class MarketplaceViewModel(
             WorkspaceMode.ADMIN -> UserRole.ADMIN
             WorkspaceMode.MANAGER, WorkspaceMode.PARTNER_MANAGER -> UserRole.MANAGER
             WorkspaceMode.TECHNICIAN -> UserRole.TECHNICIAN
-            WorkspaceMode.CUSTOMER -> UserRole.CUSTOMER
+            WorkspaceMode.CUSTOMER, WorkspaceMode.PARTNER_COLLECTOR -> UserRole.CUSTOMER
         }
         val senderName = userProfile.value?.displayName?.ifBlank { currentUserName } ?: currentUserName
         launchMutation(null) {
@@ -1155,7 +1264,7 @@ class MarketplaceViewModel(
             WorkspaceMode.ADMIN -> UserRole.ADMIN
             WorkspaceMode.MANAGER, WorkspaceMode.PARTNER_MANAGER -> UserRole.MANAGER
             WorkspaceMode.TECHNICIAN -> UserRole.TECHNICIAN
-            WorkspaceMode.CUSTOMER -> UserRole.CUSTOMER
+            WorkspaceMode.CUSTOMER, WorkspaceMode.PARTNER_COLLECTOR -> UserRole.CUSTOMER
         }
         val uploaderName = userProfile.value?.displayName?.ifBlank { currentUserName } ?: currentUserName
         launchMutation("Photo uploaded to ${stage.label} gallery.") {
@@ -1268,6 +1377,16 @@ class MarketplaceViewModel(
     fun adminOverrideJobStatus(job: RepairJob, status: JobStatus, notes: String) {
         launchMutation("${job.jobCode} set to ${status.label}.") {
             repository.adminOverrideJobStatus(job, status, notes, currentUserName)
+        }
+    }
+
+    fun adminApproveJobRequest(job: RepairJob, notes: String = "") {
+        if (!isAdmin.value) {
+            postFeedback("Only Administrators can approve any job request directly.", isError = true)
+            return
+        }
+        launchMutation("Approved job request ${job.jobCode}.") {
+            repository.adminApproveJobRequest(job, activeMessagingName(), notes)
         }
     }
 
@@ -1423,9 +1542,14 @@ class MarketplaceViewModel(
         active: Boolean,
         technicianIds: List<String> = emptyList(),
         technicianNames: Map<String, String> = emptyMap(),
-        maxTechnicians: Long = 10L
+        maxTechnicians: Long = 10L,
+        serviceAreas: List<String> = emptyList()
     ) {
-        val role = if (isAdmin.value) UserRole.ADMIN else UserRole.MANAGER
+        if (!isAdmin.value) {
+            _feedback.value = ActionFeedback("Only Admin or Co-Admin can create or update Departments.", isError = true)
+            return
+        }
+        val role = if (isCoAdmin.value && !isBootstrapAdmin) UserRole.CO_ADMIN else UserRole.ADMIN
         launchMutation("Department \"$name\" saved.") {
             repository.saveDepartment(
                 deptId = deptId,
@@ -1440,13 +1564,18 @@ class MarketplaceViewModel(
                 actorRole = role,
                 technicianIds = technicianIds,
                 technicianNames = technicianNames,
-                maxTechnicians = maxTechnicians
+                maxTechnicians = maxTechnicians,
+                serviceAreas = serviceAreas
             )
         }
     }
 
     fun deleteDepartment(department: Department) {
-        val role = if (isAdmin.value) UserRole.ADMIN else UserRole.MANAGER
+        if (!isAdmin.value) {
+            _feedback.value = ActionFeedback("Only Admin or Co-Admin can delete Departments.", isError = true)
+            return
+        }
+        val role = if (isCoAdmin.value && !isBootstrapAdmin) UserRole.CO_ADMIN else UserRole.ADMIN
         launchMutation("Department \"${department.name}\" deleted.") {
             repository.deleteDepartment(department, activeMessagingName(), role)
         }
@@ -1678,7 +1807,7 @@ class MarketplaceViewModel(
         WorkspaceMode.ADMIN -> if (isCoAdmin.value && !isPrimaryAdmin) UserRole.CO_ADMIN else UserRole.ADMIN
         WorkspaceMode.MANAGER, WorkspaceMode.PARTNER_MANAGER -> UserRole.MANAGER
         WorkspaceMode.TECHNICIAN -> UserRole.TECHNICIAN
-        WorkspaceMode.CUSTOMER -> UserRole.CUSTOMER
+        WorkspaceMode.CUSTOMER, WorkspaceMode.PARTNER_COLLECTOR -> UserRole.CUSTOMER
     }
 
     fun activeMessagingName(): String =
@@ -1958,9 +2087,14 @@ class MarketplaceViewModel(
         coverageAreas: List<String>,
         address: String,
         phone: String,
-        active: Boolean
+        active: Boolean,
+        partnerManagerEmails: List<String> = emptyList()
     ) {
-        val role = if (isAdmin.value) UserRole.ADMIN else UserRole.MANAGER
+        if (!isAdmin.value) {
+            _feedback.value = ActionFeedback("Only Admin or Co-Admin can create or update Branches & Area Coverage.", isError = true)
+            return
+        }
+        val role = if (isCoAdmin.value && !isBootstrapAdmin) UserRole.CO_ADMIN else UserRole.ADMIN
         launchMutation("Branch \"$name\" saved.") {
             repository.saveBranch(
                 existingBranchId = existingBranchId,
@@ -1971,14 +2105,20 @@ class MarketplaceViewModel(
                 phone = phone,
                 active = active,
                 actorName = activeMessagingName(),
-                actorRole = role
+                actorRole = role,
+                partnerManagerEmails = partnerManagerEmails
             )
         }
     }
 
     fun deleteBranch(branch: Branch) {
+        if (!isAdmin.value) {
+            _feedback.value = ActionFeedback("Only Admin or Co-Admin can delete Branches.", isError = true)
+            return
+        }
+        val role = if (isCoAdmin.value && !isBootstrapAdmin) UserRole.CO_ADMIN else UserRole.ADMIN
         launchMutation("Deleted branch \"${branch.name}\".") {
-            repository.deleteBranch(branch.id)
+            repository.deleteBranch(branch.id, role)
         }
     }
 
@@ -1990,7 +2130,7 @@ class MarketplaceViewModel(
         machineCostCentavos: Long,
         acceptAgreement: Boolean
     ) {
-        launchMutation("PisoWiFi Partner application submitted for Manager review!") {
+        launchMutation("PisoWiFi Partner application submitted for review!") {
             repository.applyForPisoWifiPartner(
                 customerName = activeMessagingName(),
                 cityArea = cityArea,
@@ -1998,7 +2138,10 @@ class MarketplaceViewModel(
                 machineSerials = machineSerials,
                 requestedSharePercent = requestedSharePercent,
                 machineCostCentavos = machineCostCentavos,
-                acceptAgreement = acceptAgreement
+                acceptAgreement = acceptAgreement,
+                partnerDepartments = partnerDepartments.value,
+                branches = branches.value,
+                partnerManagers = allManagers.value.filter { it.isPartnerManager }
             )
         }
     }
@@ -2027,9 +2170,16 @@ class MarketplaceViewModel(
         name: String,
         description: String,
         managerEmails: List<String>,
-        active: Boolean
+        active: Boolean,
+        coverageAreas: List<String> = emptyList(),
+        branchId: String = "",
+        branchName: String = ""
     ) {
-        val role = if (isAdmin.value) UserRole.ADMIN else UserRole.MANAGER
+        if (!isAdmin.value) {
+            _feedback.value = ActionFeedback("Only Admin or Co-Admin can create or modify Partner Departments & Area Coverage.", isError = true)
+            return
+        }
+        val role = if (isCoAdmin.value && !isBootstrapAdmin) UserRole.CO_ADMIN else UserRole.ADMIN
         launchMutation("Partner department \"$name\" saved.") {
             repository.savePartnerDepartment(
                 deptId = deptId,
@@ -2037,6 +2187,40 @@ class MarketplaceViewModel(
                 description = description,
                 managerEmails = managerEmails,
                 active = active,
+                actorName = activeMessagingName(),
+                actorRole = role,
+                coverageAreas = coverageAreas,
+                branchId = branchId,
+                branchName = branchName
+            )
+        }
+    }
+
+    fun adminSegregatePisoWifiPartner(
+        partner: PisoWifiPartner,
+        assignedManagerEmail: String,
+        assignedManagerName: String,
+        branchId: String,
+        branchName: String,
+        departmentId: String,
+        cityArea: String
+    ) {
+        if (!isAdmin.value) {
+            _feedback.value = ActionFeedback("Only Admin or Co-Admin can segregate PisoWiFi Partners.", isError = true)
+            return
+        }
+        val role = if (isCoAdmin.value && !isBootstrapAdmin) UserRole.CO_ADMIN else UserRole.ADMIN
+        val mgrUid = allManagers.value.firstOrNull { it.email.equals(assignedManagerEmail.trim(), ignoreCase = true) }?.uid.orEmpty()
+        launchMutation("Segregated ${partner.partnerCode} to ${assignedManagerName.ifBlank { assignedManagerEmail.ifBlank { "Unassigned" } }} (${branchName.ifBlank { cityArea }}).") {
+            repository.adminSegregatePisoWifiPartner(
+                partner = partner,
+                assignedManagerEmail = assignedManagerEmail,
+                assignedManagerName = assignedManagerName,
+                assignedManagerUid = mgrUid,
+                branchId = branchId,
+                branchName = branchName,
+                departmentId = departmentId,
+                cityArea = cityArea,
                 actorName = activeMessagingName(),
                 actorRole = role
             )
@@ -2056,9 +2240,15 @@ class MarketplaceViewModel(
         highRiskThresholdCentavos: Long,
         payoutMilestoneCentavos: Long,
         minRatingForAutoPayout: Double,
-        notes: String
+        notes: String,
+        branchId: String = "",
+        branchName: String = "",
+        assignedManagerEmail: String = "",
+        assignedManagerName: String = ""
     ) {
         val role = if (isAdmin.value) UserRole.ADMIN else UserRole.MANAGER
+        val resolvedMgrEmail = if (isAdmin.value) assignedManagerEmail else currentUserEmail.trim().lowercase()
+        val resolvedMgrName = if (isAdmin.value) assignedManagerName else activeMessagingName()
         launchMutation("PisoWiFi Partner \"$ownerName\" saved.") {
             repository.grantOrCreatePisoWifiPartner(
                 ownerUid = ownerUid,
@@ -2075,7 +2265,11 @@ class MarketplaceViewModel(
                 minRatingForAutoPayout = minRatingForAutoPayout,
                 notes = notes,
                 actorName = activeMessagingName(),
-                actorRole = role
+                actorRole = role,
+                branchId = branchId,
+                branchName = branchName,
+                assignedManagerEmail = resolvedMgrEmail,
+                assignedManagerName = resolvedMgrName
             )
         }
     }
@@ -2084,14 +2278,20 @@ class MarketplaceViewModel(
         partner: PisoWifiPartner,
         amountCentavos: Long,
         description: String,
-        activeUsersCount: Long
+        activeUsersCount: Long,
+        billsCentavos: Long = 0L,
+        sharePercentOverride: Double? = null,
+        logDateMillis: Long = System.currentTimeMillis()
     ) {
-        launchMutation("Recorded sales log for ${partner.partnerCode}.") {
+        launchMutation("Recorded dated sales & share log for ${partner.partnerCode}.") {
             repository.recordPartnerSaleAndCheckRisk(
                 partner = partner,
                 amountCentavos = amountCentavos,
                 description = description,
                 activeUsersCount = activeUsersCount,
+                billsCentavos = billsCentavos,
+                sharePercentOverride = sharePercentOverride,
+                logDateMillis = logDateMillis,
                 actorName = activeMessagingName()
             )
         }
@@ -2106,7 +2306,8 @@ class MarketplaceViewModel(
         payoutMilestoneCentavos: Long,
         minRatingForAutoPayout: Double,
         status: String,
-        departmentId: String
+        departmentId: String,
+        effectiveDateMillis: Long = System.currentTimeMillis()
     ) {
         val role = if (isAdmin.value) UserRole.ADMIN else UserRole.MANAGER
         launchMutation("Updated partner terms for ${partner.partnerCode}.") {
@@ -2120,6 +2321,7 @@ class MarketplaceViewModel(
                 minRatingForAutoPayout = minRatingForAutoPayout,
                 status = status,
                 departmentId = departmentId,
+                effectiveDateMillis = effectiveDateMillis,
                 actorName = activeMessagingName(),
                 actorRole = role
             )
@@ -2131,19 +2333,240 @@ class MarketplaceViewModel(
         amountCentavos: Long,
         method: String,
         referenceNumber: String,
-        notes: String
+        notes: String,
+        paidAtMillis: Long = System.currentTimeMillis(),
+        grossSalesCentavos: Long = 0L
     ) {
         val role = if (isAdmin.value) UserRole.ADMIN else UserRole.MANAGER
-        launchMutation("Payout processed for ${partner.partnerCode}.") {
+        launchMutation("Dated payout sent for ${partner.partnerCode}.") {
             repository.processPartnerPayout(
                 partner = partner,
                 amountCentavos = amountCentavos,
                 method = method,
                 referenceNumber = referenceNumber,
                 notes = notes,
+                paidAtMillis = paidAtMillis,
+                actorName = activeMessagingName(),
+                actorRole = role,
+                grossSalesCentavos = grossSalesCentavos
+            )
+        }
+    }
+
+    fun savePartnerCollector(
+        collectorEmail: String,
+        displayName: String,
+        phone: String,
+        slotNumber: Int,
+        departmentId: String,
+        status: String = "ACTIVE",
+        notes: String = "",
+        managerEmailOverride: String = ""
+    ) {
+        val role = if (isAdmin.value) UserRole.ADMIN else UserRole.MANAGER
+        val mgrEmail = managerEmailOverride.ifBlank { currentUserEmail }.trim().lowercase()
+        val forManager = partnerCollectors.value.filter { it.managerEmail.equals(mgrEmail, ignoreCase = true) }
+        val cleanColEmail = collectorEmail.trim().lowercase()
+        val colId = RepairCategories.normalizeEmailId(cleanColEmail)
+        val existing = forManager.firstOrNull {
+            it.id == colId || it.resolvedEmail.equals(cleanColEmail, ignoreCase = true)
+        }
+        val effectiveStatus = PisoWifiPartnerHelper.resolveCollectorSaveStatus(
+            requestedStatus = status,
+            isAdmin = isAdmin.value,
+            existingStatus = existing?.status.orEmpty()
+        )
+        val successMsg = if (effectiveStatus == "PENDING") {
+            "Submitted collector hire for $displayName (awaiting Admin approval)."
+        } else {
+            "Saved dedicated collector $displayName (Slot $slotNumber)."
+        }
+        launchMutation(successMsg) {
+            repository.savePartnerCollector(
+                collectorEmail = collectorEmail,
+                displayName = displayName,
+                phone = phone,
+                managerEmail = mgrEmail,
+                slotNumber = slotNumber,
+                departmentId = departmentId,
+                status = effectiveStatus,
+                notes = notes,
+                existingCollectorsForManager = forManager,
                 actorName = activeMessagingName(),
                 actorRole = role
             )
+        }
+    }
+
+    fun adminReviewPartnerCollector(collector: PartnerCollector, newStatus: String) {
+        if (!isAdmin.value) {
+            _feedback.value = ActionFeedback(
+                message = "Only Admin or Co-Admin can approve or reject Partner Collectors.",
+                isError = true
+            )
+            return
+        }
+        val role = if (isCoAdmin.value && !isBootstrapAdmin) UserRole.CO_ADMIN else UserRole.ADMIN
+        val target = newStatus.trim().uppercase()
+        val label = collector.displayName.ifBlank { collector.resolvedEmail }
+        launchMutation("Collector $label updated to $target.") {
+            repository.adminReviewPartnerCollector(
+                collector = collector,
+                newStatus = target,
+                actorName = activeMessagingName(),
+                actorRole = role
+            )
+        }
+    }
+
+    fun deletePartnerCollector(collector: PartnerCollector) {
+        val role = if (isAdmin.value) UserRole.ADMIN else UserRole.MANAGER
+        launchMutation("Removed collector ${collector.displayName.ifBlank { collector.resolvedEmail }}.") {
+            repository.deletePartnerCollector(
+                collector = collector,
+                actorName = activeMessagingName(),
+                actorRole = role
+            )
+        }
+    }
+
+    fun schedulePartnerCollection(
+        partner: PisoWifiPartner,
+        collector: PartnerCollector,
+        scheduledDateMillis: Long,
+        notes: String = ""
+    ) {
+        val role = if (isAdmin.value) UserRole.ADMIN else UserRole.MANAGER
+        launchMutation("Scheduled coin collection for ${partner.partnerCode}.") {
+            repository.schedulePartnerCollection(
+                partner = partner,
+                collector = collector,
+                scheduledDateMillis = scheduledDateMillis,
+                notes = notes,
+                managerEmail = currentUserEmail.trim().lowercase(),
+                actorName = activeMessagingName(),
+                actorRole = role
+            )
+        }
+    }
+
+    fun submitCollectorCollectionReport(
+        partner: PisoWifiPartner,
+        scheduleRecord: PartnerCollectionRecord?,
+        scheduledDateMillis: Long,
+        collectedDateMillis: Long,
+        grossSalesCentavos: Long,
+        billsCentavos: Long,
+        sharePercentOverride: Double? = null,
+        notes: String = ""
+    ) {
+        launchMutation("Collection report submitted & added to history for ${partner.partnerCode}.") {
+            repository.submitCollectorCollectionReport(
+                partner = partner,
+                scheduleRecord = scheduleRecord,
+                scheduledDateMillis = scheduledDateMillis,
+                collectedDateMillis = collectedDateMillis,
+                grossSalesCentavos = grossSalesCentavos,
+                billsCentavos = billsCentavos,
+                sharePercentOverride = sharePercentOverride,
+                notes = notes,
+                collectorRecord = myCollectorRecord.value,
+                collectorName = activeMessagingName(),
+                collectorEmail = currentUserEmail
+            )
+        }
+    }
+
+    fun resetCustomerPartnerHistory(partnerId: String) {
+        launchMutation("Customer partner history has been reset.") {
+            repository.resetCustomerPartnerHistory(partnerId)
+        }
+    }
+
+    fun resetManagerPartnerHistory(
+        partners: List<PisoWifiPartner>,
+        resetCounters: Boolean
+    ) {
+        val role = if (isAdmin.value) UserRole.ADMIN else UserRole.MANAGER
+        val label = if (resetCounters) "Partner history & totals reset." else "Partner history entries cleared."
+        launchMutation(label) {
+            repository.resetManagerPartnerHistory(
+                partners = partners,
+                salesLogs = allPartnerSalesLogs.value,
+                payouts = allPartnerPayouts.value,
+                collections = allPartnerCollections.value,
+                resetCounters = resetCounters,
+                actorName = activeMessagingName(),
+                actorRole = role
+            )
+        }
+    }
+
+    private val visitorSessionId: String =
+        "vis_and_${currentUserId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24)}_${System.currentTimeMillis()}"
+    private val visitorSessionStartedAtMillis: Long = System.currentTimeMillis()
+    private var lastVisitorSurface: String = "CUSTOMER_WORKSPACE"
+    private var lastVisitorTab: String = ""
+    private var lastVisitorLang: String = "en"
+
+    private fun resolveAuthorizedVisitorRole(): String = when {
+        isPrimaryAdmin -> "ADMIN"
+        isAdmin.value -> if (isCoAdmin.value) "CO_ADMIN" else "ADMIN"
+        (_workspaceMode.value == WorkspaceMode.MANAGER || _workspaceMode.value == WorkspaceMode.PARTNER_MANAGER) &&
+            (isManager.value || isPartnerManager.value) -> "MANAGER"
+        _workspaceMode.value == WorkspaceMode.PARTNER_COLLECTOR && isPartnerCollector.value -> "PARTNER_COLLECTOR"
+        _workspaceMode.value == WorkspaceMode.TECHNICIAN -> "TECHNICIAN"
+        isManager.value || isPartnerManager.value -> "MANAGER"
+        isPartnerCollector.value -> "PARTNER_COLLECTOR"
+        else -> "CUSTOMER"
+    }
+
+    fun updateVisitorPresence(
+        surface: String,
+        activeTab: String = "",
+        status: String = "ONLINE",
+        language: String = "en"
+    ) {
+        if (currentUserId.isBlank()) return
+        lastVisitorSurface = surface.ifBlank { lastVisitorSurface }
+        lastVisitorTab = activeTab
+        lastVisitorLang = language.ifBlank { lastVisitorLang }
+        val profile = userProfile.value
+        val displayName = profile?.displayName?.ifBlank { currentUserName } ?: currentUserName.ifBlank { "WiFast User" }
+        val city = profile?.city?.ifBlank { "" }.orEmpty()
+        val role = resolveAuthorizedVisitorRole()
+        viewModelScope.launch {
+            repository.upsertVisitorSession(
+                sessionId = visitorSessionId,
+                visitorName = displayName,
+                visitorRole = role,
+                surface = lastVisitorSurface,
+                activeTab = lastVisitorTab,
+                cityArea = city,
+                language = lastVisitorLang,
+                status = status,
+                deviceSummary = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim().ifBlank { "Android App" },
+                startedAtMillis = visitorSessionStartedAtMillis
+            )
+        }
+    }
+
+    fun markVisitorOffline() {
+        updateVisitorPresence(
+            surface = lastVisitorSurface,
+            activeTab = lastVisitorTab,
+            status = "OFFLINE",
+            language = lastVisitorLang
+        )
+    }
+
+    fun adminClearOfflineVisitors() {
+        if (!isAdmin.value) {
+            _feedback.value = ActionFeedback("Only Administrators can clear visitor logs.", isError = true)
+            return
+        }
+        launchMutation("Cleared disconnected visitor sessions.") {
+            repository.clearOfflineVisitorSessions(visitorSessions.value)
         }
     }
 

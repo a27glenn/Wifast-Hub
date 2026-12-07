@@ -13,14 +13,19 @@ import {
   PRODUCT_CATEGORIES,
   PRODUCT_SHARE_BASE_URL,
   REPAIR_CATEGORIES,
+  STORAGE_LANG_PREF_KEY,
+  SUPPORTED_LANGUAGES,
   TECH_KNOWLEDGE_BASE_ARTICLES,
   TIME_SLOTS,
   addRecentKbSearch,
   answerRepairAiAssistantQuery,
   buildAffiliateInviteLink,
   buildRepairSummaryPrintHtml,
+  buildUnifiedPartnerHistory,
   calculateDeliveryFeeCentavos,
   calculateOrderTotalCentavos,
+  canAdminApproveJob,
+  canTechnicianMarkCompleted,
   classifyFaqCategory,
   computeLast6MonthsCategoryAvgCosts,
   computePartnerTier,
@@ -29,24 +34,31 @@ import {
   estimateServiceCost,
   evaluateDiagnosticQuiz,
   extractReferralCodeFromInput,
+  filterNotificationsForWorkspace,
   findNearestBranchForArea,
   formatActionableErrorWithNextStep,
   formatCentavos,
+  formatShortDate,
   generateAccountNumberForUid,
   generateAffiliateCodeForUid,
   generateDeterministicQrMatrix,
   generatePartnerCodeForUid,
+  hasCustomerRecordedPayment,
   isPartnerHighRisk,
   normalizeBeepConfig,
+  normalizeLanguageCode,
   parsePesosToCentavos,
   recommendAutoSchedule,
   renderQrSvg,
   searchKnowledgeBase,
-  sortTechniciansOnlineFirst
+  sortTechniciansOnlineFirst,
+  summarizePartnerHistory,
+  translateUi
 } from "./shared-logic.mjs";
 
 import {
   acceptPartnerAgreement,
+  adminApproveJobRequest,
   applyAsManagerFromPicker,
   applyForPisoWifiPartner,
   assignTechnicianToJob,
@@ -69,6 +81,7 @@ import {
   recordAffiliateVisitOrSignIn,
   redeemAppDownloadReferral,
   requestAffiliatePayout,
+  resetCustomerPartnerHistory,
   respondToQuotation,
   reviewTechnicianClaim,
   saveRecurringRepair,
@@ -94,7 +107,8 @@ import {
   updateOwnUserProfile,
   updateRepairFieldTracking,
   uploadRepairPhoto,
-  uploadRepairPhotoAsRole
+  uploadRepairPhotoAsRole,
+  upsertVisitorSession
 } from "./firebase-service.mjs";
 
 import {
@@ -111,22 +125,29 @@ import {
 
 import { mountCategoryCostAreaChart } from "./chart-renderer.mjs";
 import { TECHNICIAN_TABS, renderTechnicianTab } from "./technician-workspace.mjs";
-import { MANAGER_TABS, PARTNER_MANAGER_TABS, renderManagerTab, renderPartnerManagerTab } from "./manager-workspace.mjs";
+import {
+  MANAGER_TABS,
+  PARTNER_COLLECTOR_TABS,
+  PARTNER_MANAGER_TABS,
+  renderManagerTab,
+  renderPartnerCollectorTab,
+  renderPartnerManagerTab
+} from "./manager-workspace.mjs";
 import { ADMIN_TABS, renderAdminTab } from "./admin-workspace.mjs";
 
 const STORAGE_INBOUND_REF_KEY = "wifast_inbound_ref";
 const STORAGE_KB_RECENT_KEY = "wifast_kb_recent_searches";
 
 const CUSTOMER_TABS = [
-  { id: "repairs", icon: "🔧", label: "My Repairs & Tracker", title: "My Repairs & Live Tracker", subtitle: "Synced in real time with WiFast Android, Windows & Web.", badgeId: "badgeActiveRepairs" },
-  { id: "new-request", icon: "➕", label: "New Repair Request", title: "New Repair Request", subtitle: "Book a verified WiFast technician with Diagnostic Quiz, QR scan & AI Auto-Schedule." },
-  { id: "estimator", icon: "🧮", label: "Cost Estimator", title: "Service Cost Estimator", subtitle: "Transparent PH standard labor, parts, and travel estimates before booking." },
-  { id: "shop", icon: "🛒", label: "Parts & Tech Shop", title: "Parts & Tech Shop", subtitle: "Order PisoWiFi kits, coinslots, routers, and track live technician delivery.", badgeId: "badgeOrders" },
-  { id: "techs", icon: "🛡️", label: "Verified Technicians", title: "Verified Technicians", subtitle: "Admin-approved WiFast technicians available across the Philippines." },
-  { id: "affiliate", icon: "🎁", label: "Affiliate Partner", title: "Affiliate Partner Program", subtitle: "Share invite links, track clicks & sign-ins, and withdraw commissions." },
-  { id: "pisowifi-partner", icon: "📡", label: "PisoWiFi Partner", title: "PisoWiFi Partner & Recurring Fleet", subtitle: "Partner ID, revenue share, machine QR generator, ROI calculator & recurring repairs." },
-  { id: "alerts", icon: "🔔", label: "Alerts & FAQ", title: "Alerts & Tech Knowledge Base", subtitle: "Real-time notifications, searchable troubleshooting guides & recent searches.", badgeId: "badgeUnreadAlerts" },
-  { id: "profile", icon: "👤", label: "Account & Sync", title: "Account & Cloud Sync", subtitle: "Manage your WiFast WFA account, photo, and synced profile." }
+  { id: "repairs", icon: "🔧", labelKey: "navRepairs", titleKey: "navRepairsTitle", subtitleKey: "navRepairsSub", label: "My Repairs & Tracker", title: "My Repairs & Live Tracker", subtitle: "Synced in real time with WiFast Android, Windows & Web.", badgeId: "badgeActiveRepairs" },
+  { id: "new-request", icon: "➕", labelKey: "navNewRequest", titleKey: "navNewRequestTitle", subtitleKey: "navNewRequestSub", label: "New Repair Request", title: "New Repair Request", subtitle: "Book a verified WiFast technician with Diagnostic Quiz, QR scan & AI Auto-Schedule." },
+  { id: "estimator", icon: "🧮", labelKey: "navEstimator", titleKey: "navEstimatorTitle", subtitleKey: "navEstimatorSub", label: "Cost Estimator", title: "Service Cost Estimator", subtitle: "Transparent PH standard labor, parts, and travel estimates before booking." },
+  { id: "shop", icon: "🛒", labelKey: "navShop", titleKey: "navShopTitle", subtitleKey: "navShopSub", label: "Parts & Tech Shop", title: "Parts & Tech Shop", subtitle: "Order PisoWiFi kits, coinslots, routers, and track live technician delivery.", badgeId: "badgeOrders" },
+  { id: "techs", icon: "🛡️", labelKey: "navTechs", titleKey: "navTechsTitle", subtitleKey: "navTechsSub", label: "Verified Technicians", title: "Verified Technicians", subtitle: "Admin-approved WiFast technicians available across the Philippines." },
+  { id: "affiliate", icon: "🎁", labelKey: "navAffiliate", titleKey: "navAffiliateTitle", subtitleKey: "navAffiliateSub", label: "Affiliate Partner", title: "Affiliate Partner Program", subtitle: "Share invite links, track clicks & sign-ins, and withdraw commissions." },
+  { id: "pisowifi-partner", icon: "📡", labelKey: "navPartner", titleKey: "navPartnerTitle", subtitleKey: "navPartnerSub", label: "PisoWiFi Partner", title: "PisoWiFi Partner & Recurring Fleet", subtitle: "Partner ID, revenue share, machine QR generator, ROI calculator & recurring repairs." },
+  { id: "alerts", icon: "🔔", labelKey: "navAlerts", titleKey: "navAlertsTitle", subtitleKey: "navAlertsSub", label: "Alerts & FAQ", title: "Alerts & Tech Knowledge Base", subtitle: "Real-time notifications, searchable troubleshooting guides & recent searches.", badgeId: "badgeUnreadAlerts" },
+  { id: "profile", icon: "👤", labelKey: "navProfile", titleKey: "navProfileTitle", subtitleKey: "navProfileSub", label: "Account & Sync", title: "Account & Cloud Sync", subtitle: "Manage your WiFast WFA account, photo, and synced profile." }
 ];
 
 const ORDER_MILESTONES = [
@@ -150,6 +171,7 @@ const dom = {
   frontBannerDots: document.getElementById("frontBannerDots"),
   frontProductsGrid: document.getElementById("frontProductsGrid"),
   fsBranchCountNote: document.getElementById("fsBranchCountNote"),
+  fsLangSelect: document.getElementById("fsLangSelect"),
   fsBookRepairBtn: document.getElementById("fsBookRepairBtn"),
   fsGoSignInBtn: document.getElementById("fsGoSignInBtn"),
   fsHeroBookBtn: document.getElementById("fsHeroBookBtn"),
@@ -160,6 +182,7 @@ const dom = {
   backToStoreBtn: document.getElementById("backToStoreBtn"),
 
   authView: document.getElementById("authView"),
+  authLangSelect: document.getElementById("authLangSelect"),
   googleSignInBtn: document.getElementById("googleSignInBtn"),
   authStatusBanner: document.getElementById("authStatusBanner"),
   toggleRegisterBtn: document.getElementById("toggleRegisterBtn"),
@@ -183,6 +206,7 @@ const dom = {
 
   pageTitle: document.getElementById("pageTitle"),
   pageSubtitle: document.getElementById("pageSubtitle"),
+  wsLangSelect: document.getElementById("wsLangSelect"),
   aiAssistantBtn: document.getElementById("aiAssistantBtn"),
   reopenRolePickerBtn: document.getElementById("reopenRolePickerBtn"),
   messengerSupportBtn: document.getElementById("messengerSupportBtn"),
@@ -196,6 +220,72 @@ const dom = {
   modalBackdrop: document.getElementById("modalBackdrop"),
   modalDialog: document.getElementById("modalDialog")
 };
+
+function loadLanguagePreference() {
+  try {
+    return normalizeLanguageCode(localStorage.getItem(STORAGE_LANG_PREF_KEY) || "en");
+  } catch {
+    return "en";
+  }
+}
+
+function t(key) {
+  return translateUi(key, state?.langPref || "en");
+}
+
+function syncLanguageSelectValues() {
+  const code = normalizeLanguageCode(state?.langPref || "en");
+  [
+    dom.fsLangSelect,
+    dom.authLangSelect,
+    dom.wsLangSelect,
+    document.getElementById("rolePickerLangSelect")
+  ].forEach((sel) => {
+    if (sel && sel.value !== code) sel.value = code;
+  });
+}
+
+function applyLanguageToStaticDom() {
+  const code = normalizeLanguageCode(state?.langPref || "en");
+  const langMeta = SUPPORTED_LANGUAGES.find((l) => l.code === code) || SUPPORTED_LANGUAGES[0];
+  document.documentElement.setAttribute("lang", langMeta.htmlLang || "en");
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const key = el.getAttribute("data-i18n");
+    if (!key) return;
+    el.textContent = translateUi(key, code);
+  });
+  if (dom.toggleRegisterBtn && dom.registerForm) {
+    dom.toggleRegisterBtn.textContent = dom.registerForm.classList.contains("hidden")
+      ? translateUi("createUserBtn", code)
+      : translateUi("hideRegisterBtn", code);
+  }
+  syncLanguageSelectValues();
+}
+
+function setLanguagePreference(lang, persist = true) {
+  const safe = normalizeLanguageCode(lang);
+  if (state) state.langPref = safe;
+  if (persist) {
+    try {
+      localStorage.setItem(STORAGE_LANG_PREF_KEY, safe);
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+  applyLanguageToStaticDom();
+  renderPublicStorefront();
+  if (state?.currentUser) {
+    if (state.needsRoleSelection) renderRolePicker();
+    const defs = getTabDefinitionsForMode(state.workspaceMode);
+    const activeDef = defs.find((d) => d.id === state.activeTab) || defs[0];
+    if (activeDef && dom.pageTitle && dom.pageSubtitle) {
+      dom.pageTitle.textContent = activeDef.title;
+      dom.pageSubtitle.textContent = activeDef.subtitle;
+    }
+    renderActiveTab(true);
+  }
+  syncVisitorPresence?.();
+}
 
 function loadRecentKbSearches() {
   try {
@@ -346,8 +436,45 @@ function persistRecentKbSearches(list) {
   }
 }
 
+const STORAGE_VISITOR_SESSION_KEY = "wifast_visitor_session_id";
+const STORAGE_VISITOR_STARTED_KEY = "wifast_visitor_started_at";
+
+function createRandomVisitorSessionId(prefix = "web") {
+  const rand =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().replace(/-/g, "").slice(0, 16)
+      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${rand}`;
+}
+
+function loadOrInitVisitorSession() {
+  try {
+    let id = sessionStorage.getItem(STORAGE_VISITOR_SESSION_KEY) || "";
+    let started = Number(sessionStorage.getItem(STORAGE_VISITOR_STARTED_KEY) || 0);
+    if (!id || id.length < 8) {
+      id = createRandomVisitorSessionId("web");
+      sessionStorage.setItem(STORAGE_VISITOR_SESSION_KEY, id);
+    }
+    if (!started || started <= 0) {
+      started = Date.now();
+      sessionStorage.setItem(STORAGE_VISITOR_STARTED_KEY, String(started));
+    }
+    return { id, started };
+  } catch {
+    return { id: createRandomVisitorSessionId("web"), started: Date.now() };
+  }
+}
+
+const initialVisitorSession = loadOrInitVisitorSession();
+
 const state = {
   themePref: loadThemePreference(),
+  langPref: loadLanguagePreference(),
+  visitorSessionId: initialVisitorSession.id,
+  visitorSessionStartedAt: initialVisitorSession.started,
+  visitorSurface: "STOREFRONT",
+  visitorHeartbeatTimer: null,
+  visitorSessions: [],
   currentUser: null,
   userProfile: null,
   platformSettings: null,
@@ -369,7 +496,9 @@ const state = {
   stageSurveys: [],
   recurringRepairs: [],
   myPartnerProfiles: [],
+  myPartnerSalesLogs: [],
   myPartnerPayouts: [],
+  myPartnerCollections: [],
   expandedChatJobIds: {},
   inlineJobChats: {},
   inlineChatUnsubs: {},
@@ -384,7 +513,7 @@ const state = {
   techReviews: [],
   techDeliveries: [],
 
-  // Manager / Admin streams
+  // Manager / Admin / Collector streams
   allUsers: [],
   allTechnicians: [],
   allJobs: [],
@@ -404,6 +533,8 @@ const state = {
   partnerSalesLogs: [],
   partnerPayouts: [],
   partnerDocuments: [],
+  partnerCollectors: [],
+  partnerCollections: [],
 
   activeTab: "repairs",
   repairsFilter: "ACTIVE",
@@ -472,7 +603,11 @@ const state = {
     isCoAdmin: false,
     isAdmin: false,
     isManager: false,
-    myManagerRecord: null
+    isPartnerManager: false,
+    managerType: "OPERATIONS",
+    myManagerRecord: null,
+    isPartnerCollector: false,
+    myCollectorRecord: null
   },
   rolePickerError: "",
   showApplyManagerForm: false,
@@ -783,6 +918,7 @@ function getActorName() {
 function getActorRole() {
   if (state.roleAuth?.isAdmin) return "ADMIN";
   if (state.workspaceMode === "MANAGER" || state.workspaceMode === "PARTNER_MANAGER") return "MANAGER";
+  if (state.workspaceMode === "PARTNER_COLLECTOR") return "PARTNER_COLLECTOR";
   if (state.workspaceMode === "TECHNICIAN") return "TECHNICIAN";
   return "CUSTOMER";
 }
@@ -790,20 +926,38 @@ function getActorRole() {
 function getTabDefinitionsForMode(mode) {
   switch (mode) {
     case "ADMIN":
-      return ADMIN_TABS.map((t) => ({ ...t, label: t.title }));
+      return ADMIN_TABS.map((item) => ({ ...item, label: item.title }));
     case "MANAGER":
-      return MANAGER_TABS.map((t) => ({ ...t, label: t.title }));
+      return MANAGER_TABS.map((item) => ({ ...item, label: item.title }));
     case "PARTNER_MANAGER":
-      return PARTNER_MANAGER_TABS.map((t) => ({ ...t, label: t.title }));
+      return PARTNER_MANAGER_TABS.map((item) => ({ ...item, label: item.title }));
+    case "PARTNER_COLLECTOR":
+      return PARTNER_COLLECTOR_TABS.map((item) => ({ ...item, label: item.title }));
     case "TECHNICIAN":
-      return TECHNICIAN_TABS.map((t) => ({ ...t, label: t.title }));
+      return TECHNICIAN_TABS.map((item) => ({ ...item, label: item.title }));
     default:
-      return CUSTOMER_TABS;
+      return CUSTOMER_TABS.map((item) => ({
+        ...item,
+        label: item.labelKey ? t(item.labelKey) : item.label,
+        title: item.titleKey ? t(item.titleKey) : item.title,
+        subtitle: item.subtitleKey ? t(item.subtitleKey) : item.subtitle
+      }));
   }
 }
 
+function getScopedNotifications() {
+  return filterNotificationsForWorkspace(state.notifications, {
+    workspaceMode: state.workspaceMode,
+    uid: state.currentUser?.uid || "",
+    customerJobs: state.jobs,
+    allJobs: state.allJobs,
+    customerOrders: state.orders,
+    allOrders: state.allOrders
+  });
+}
+
 function getBadgeCountForTab(tabId) {
-  const unreadAlerts = state.notifications.filter((n) => !n.read).length;
+  const unreadAlerts = getScopedNotifications().filter((n) => !n.read).length;
   switch (tabId) {
     case "repairs":
       return state.jobs.filter((j) => !HISTORY_JOB_STATUSES.has(j.status)).length;
@@ -813,8 +967,11 @@ function getBadgeCountForTab(tabId) {
     case "tech-alerts":
     case "mgr-alerts":
     case "pm-alerts":
+    case "col-alerts":
     case "adm-alerts":
       return unreadAlerts;
+    case "col-collections":
+      return state.partnerCollections.filter((c) => String(c.status || "").toUpperCase() === "SCHEDULED").length;
     case "tech-open":
       return state.openJobs.length;
     case "tech-jobs":
@@ -871,8 +1028,8 @@ function renderSidebarNav() {
 
 function renderRoleSwitcherBar() {
   if (!dom.roleSwitcherBar) return;
-  const { isAdmin, isManager, isPartnerManager } = state.roleAuth;
-  if (!isAdmin && !isManager && !isPartnerManager) {
+  const { isAdmin, isManager, isPartnerManager, isPartnerCollector } = state.roleAuth;
+  if (!isAdmin && !isManager && !isPartnerManager && !isPartnerCollector) {
     dom.roleSwitcherBar.classList.add("hidden");
     dom.roleSwitcherBar.innerHTML = "";
     return;
@@ -888,13 +1045,16 @@ function renderRoleSwitcherBar() {
   if (isAdmin || isPartnerManager) {
     options.push({ mode: "PARTNER_MANAGER", label: "📡 Partner Manager" });
   }
+  if (isAdmin || isPartnerCollector) {
+    options.push({ mode: "PARTNER_COLLECTOR", label: "🪙 Collector Staff" });
+  }
   if (isAdmin) {
     options.push({ mode: "ADMIN", label: "🛡️ Admin" });
   }
 
   dom.roleSwitcherBar.classList.remove("hidden");
   dom.roleSwitcherBar.innerHTML = `
-    <span class="small muted" style="font-weight:600;margin-right:4px;">Workspace:</span>
+    <span class="small muted" style="font-weight:600;margin-right:4px;">${escapeHtml(t("workspaceLabel"))}</span>
     ${options
       .map(
         (opt) => `
@@ -935,6 +1095,87 @@ function switchTab(tabName) {
   dom.pageTitle.textContent = found.title;
   dom.pageSubtitle.textContent = found.subtitle;
   renderActiveTab();
+  syncVisitorPresence("ONLINE");
+}
+
+function rotateVisitorSession() {
+  const id = createRandomVisitorSessionId("web");
+  const started = Date.now();
+  state.visitorSessionId = id;
+  state.visitorSessionStartedAt = started;
+  try {
+    sessionStorage.setItem(STORAGE_VISITOR_SESSION_KEY, id);
+    sessionStorage.setItem(STORAGE_VISITOR_STARTED_KEY, String(started));
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+function resolveAuthorizedVisitorRole() {
+  if (!state.currentUser) return "GUEST";
+  if (state.roleAuth?.isPrimaryAdmin) return "ADMIN";
+  if (state.roleAuth?.isCoAdmin || state.roleAuth?.isAdmin) return "CO_ADMIN";
+  if (state.roleAuth?.isManager || state.roleAuth?.isPartnerManager) return "MANAGER";
+  if (state.roleAuth?.isPartnerCollector) return "PARTNER_COLLECTOR";
+  if (state.workspaceMode === "TECHNICIAN" || state.userProfile?.role === "TECHNICIAN") return "TECHNICIAN";
+  return "CUSTOMER";
+}
+
+function resolveVisitorSurface() {
+  if (!state.currentUser) {
+    return state.visitorSurface === "AUTH" ? "AUTH" : "STOREFRONT";
+  }
+  if (state.activeJobModalId) return "JOB_DETAIL";
+  switch (state.workspaceMode) {
+    case "ADMIN":
+      return "ADMIN_DASHBOARD";
+    case "MANAGER":
+      return "MANAGER_WORKSPACE";
+    case "PARTNER_MANAGER":
+      return "PARTNER_MANAGER_WORKSPACE";
+    case "PARTNER_COLLECTOR":
+      return "PARTNER_COLLECTOR_WORKSPACE";
+    case "TECHNICIAN":
+      return "TECHNICIAN_WORKSPACE";
+    default:
+      return "CUSTOMER_WORKSPACE";
+  }
+}
+
+async function syncVisitorPresence(statusOverride = null) {
+  try {
+    const isHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+    const effectiveStatus = statusOverride || (isHidden ? "IDLE" : "ONLINE");
+    const uid = state.currentUser?.uid || "";
+    const surface = resolveVisitorSurface();
+    const activeTab = state.currentUser
+      ? String(state.activeTab || "")
+      : surface === "AUTH"
+      ? "sign-in"
+      : "public-storefront";
+    const visitorName = uid
+      ? state.userProfile?.displayName ||
+        state.currentUser?.displayName ||
+        state.currentUser?.email?.split("@")[0] ||
+        "WiFast User"
+      : "Guest Visitor";
+    const ua = typeof navigator !== "undefined" ? String(navigator.userAgent || "") : "";
+    const deviceSummary = /Mobile|Android|iPhone/i.test(ua) ? "Mobile Web Browser" : "Desktop Web Browser";
+    await upsertVisitorSession({
+      sessionId: state.visitorSessionId,
+      visitorName,
+      visitorRole: resolveAuthorizedVisitorRole(),
+      surface,
+      activeTab,
+      cityArea: state.userProfile?.cityArea || "",
+      language: state.langPref || "en",
+      status: effectiveStatus,
+      deviceSummary,
+      startedAtMillis: state.visitorSessionStartedAt
+    });
+  } catch {
+    // Ignore non-blocking visitor presence heartbeat error
+  }
 }
 
 function updateSidebarAndBadges() {
@@ -962,7 +1203,7 @@ function updateSidebarAndBadges() {
       dom.roleContextBanner
         .querySelector("#switchToCustomerQuickBtn")
         ?.addEventListener("click", () => reopenRolePicker());
-    } else if (mode !== "CUSTOMER" && !state.roleAuth.isAdmin && !state.roleAuth.isManager && !state.roleAuth.isPartnerManager) {
+    } else if (mode !== "CUSTOMER" && !state.roleAuth.isAdmin && !state.roleAuth.isManager && !state.roleAuth.isPartnerManager && !state.roleAuth.isPartnerCollector) {
       dom.roleContextBanner.innerHTML = `
         <div class="banner" style="margin-bottom:14px;">
           <div class="row-between">
@@ -1045,27 +1286,27 @@ function renderRepairsTab() {
     <div id="customerServiceRatesCard" class="card mb-12">
       <div class="row-between">
         <div>
-          <h3 style="margin:0;">💳 Standard Service Rates</h3>
-          <p class="muted small">Updated live by WiFast Managers &amp; Administrators.</p>
+          <h3 style="margin:0;">${escapeHtml(t("ratesTitle"))}</h3>
+          <p class="muted small">${escapeHtml(t("ratesSub"))}</p>
         </div>
-        <span class="pill pill-emerald">Transparent Pricing</span>
+        <span class="pill pill-emerald">${escapeHtml(t("ratesBadge"))}</span>
       </div>
       <div class="grid-2 mt-12">
         <div class="card-inset">
-          <div class="stat-label">Repair Service Amount</div>
+          <div class="stat-label">${escapeHtml(t("repairServiceAmount"))}</div>
           <div class="row-between mt-8">
             <strong class="stat-value mono">${escapeHtml(formatCentavos(repairServiceAmountCentavos))}</strong>
-            <button id="repairsQuickBookRepairBtn" class="btn btn-primary btn-sm" type="button">Book Repair</button>
+            <button id="repairsQuickBookRepairBtn" class="btn btn-primary btn-sm" type="button">${escapeHtml(t("bookRepairShort"))}</button>
           </div>
-          <div class="small muted mt-8">Standard diagnostic &amp; technician repair labor</div>
+          <div class="small muted mt-8">${escapeHtml(t("repairServiceDesc"))}</div>
         </div>
         <div class="card-inset">
-          <div class="stat-label">Installation Service</div>
+          <div class="stat-label">${escapeHtml(t("installationService"))}</div>
           <div class="row-between mt-8">
             <strong class="stat-value mono">${escapeHtml(formatCentavos(installationServiceCentavos))}</strong>
-            <button id="repairsQuickBookInstallBtn" class="btn btn-emerald btn-sm" type="button">Book Installation</button>
+            <button id="repairsQuickBookInstallBtn" class="btn btn-emerald btn-sm" type="button">${escapeHtml(t("bookInstallShort"))}</button>
           </div>
-          <div class="small muted mt-8">Full PisoWiFi, Tubig Vendo &amp; network setup</div>
+          <div class="small muted mt-8">${escapeHtml(t("installationServiceDesc"))}</div>
         </div>
       </div>
     </div>
@@ -1084,13 +1325,13 @@ function renderRepairsTab() {
     <div class="row-between mb-12">
       <div class="chip-row">
         <button class="chip ${state.repairsFilter === "ACTIVE" ? "active" : ""}" data-filter="ACTIVE" type="button">
-          Active Repairs (${activeJobs.length})
+          ${escapeHtml(t("activeRepairsFilter"))} (${activeJobs.length})
         </button>
         <button class="chip ${state.repairsFilter === "HISTORY" ? "active" : ""}" data-filter="HISTORY" type="button">
-          History (${historyJobs.length})
+          ${escapeHtml(t("historyFilterLabel"))} (${historyJobs.length})
         </button>
       </div>
-      <button class="btn btn-primary btn-sm" id="repairsNewBtn" type="button">+ New Repair Request</button>
+      <button class="btn btn-primary btn-sm" id="repairsNewBtn" type="button">${escapeHtml(t("newRequestCta"))}</button>
     </div>
 
     <div class="mt-12">
@@ -1099,7 +1340,7 @@ function renderRepairsTab() {
           ? `<div class="card">
               <h3>No ${state.repairsFilter === "ACTIVE" ? "active" : "completed or cancelled"} repair jobs yet</h3>
               <p class="muted small">Repair requests created on Android, Windows, or Web appear here automatically.</p>
-              <button class="btn btn-primary mt-8" id="emptyBookRepairBtn" type="button">Book a Repair</button>
+              <button class="btn btn-primary mt-8" id="emptyBookRepairBtn" type="button">${escapeHtml(t("bookRepairAction"))}</button>
             </div>`
           : list
               .map((job) => {
@@ -1142,7 +1383,7 @@ function renderRepairsTab() {
                       }
                       <button class="btn btn-outline btn-sm" data-export-pdf="${escapeHtml(job.id)}" type="button">📄 Export PDF</button>
                       <button class="btn btn-outline btn-sm" data-toggle-inline-chat="${escapeHtml(job.id)}" type="button">💬 ${state.expandedChatJobIds[job.id] ? "Hide Chat" : "Message Tech"}</button>
-                      <button class="btn btn-primary btn-sm" data-open-job="${escapeHtml(job.id)}" type="button">Open Details</button>
+                      <button class="btn btn-primary btn-sm" data-open-job="${escapeHtml(job.id)}" type="button">${escapeHtml(t("openDetailsBtn"))}</button>
                     </div>
                   </div>
                   ${renderRepairProgressBadgeSystem(job)}
@@ -1216,6 +1457,8 @@ function renderRepairsTab() {
                       ${
                         Number(job.quotedTotalCentavos) > 0
                           ? `Invoice: <strong>${escapeHtml(formatCentavos(job.quotedTotalCentavos))}</strong> (${escapeHtml(job.paymentStatus || "UNPAID")})`
+                          : ["APPROVED", "IN_PROGRESS", "AWAITING_PARTS", "COMPLETED", "CUSTOMER_CONFIRMED", "CLOSED"].includes(job.status)
+                          ? "Quotation approved"
                           : "Quotation pending"
                       }
                       • Updated ${escapeHtml(formatDateTime(job.updatedAt || job.createdAt))}
@@ -1558,7 +1801,7 @@ function renderNewRequestTab() {
 
         <div class="row-between mt-16">
           <span class="muted small">Requests go first to WiFast Managers for review &amp; technician assignment.</span>
-          <button id="nrSubmitBtn" class="btn btn-primary" type="submit">Submit Repair Request</button>
+          <button id="nrSubmitBtn" class="btn btn-primary" type="submit">${escapeHtml(t("submitRepairRequestBtn"))}</button>
         </div>
       </form>
       `
@@ -1785,7 +2028,8 @@ function renderNewRequestTab() {
         estimatedCostCentavos: d.estimatedCostCentavos || 0,
         qrMachineCode: d.qrMachineCode || "",
         recurringRepairId: d.recurringRepairId || "",
-        branches: state.branches
+        branches: state.branches,
+        departments: state.departments
       });
       const submittedArea = d.cityArea;
       state.autoScheduleResult = null;
@@ -2581,7 +2825,7 @@ function renderAffiliateTab() {
 
 function renderAlertsTab() {
   const panel = document.getElementById("tab-alerts");
-  const sortedAlerts = [...state.notifications].sort((a, b) => toSortMillis(b.createdAt) - toSortMillis(a.createdAt));
+  const sortedAlerts = [...getScopedNotifications()].sort((a, b) => toSortMillis(b.createdAt) - toSortMillis(a.createdAt));
   const kbArticles = searchKnowledgeBase(state.faqSearch, state.faqCategory);
   const notifPerm = getNotificationPermission();
   const faqCategories = [
@@ -2950,6 +3194,8 @@ function renderProfileTab() {
 function buildWorkspaceContext() {
   return {
     state,
+    t,
+    langPref: state.langPref,
     showToast,
     openExternalUrl,
     copyText,
@@ -3021,6 +3267,10 @@ function renderActiveTab(forceImmediate = false) {
   }
   if (state.workspaceMode === "PARTNER_MANAGER") {
     renderPartnerManagerTab(dom.dynamicTabPanel, state.activeTab, buildWorkspaceContext());
+    return;
+  }
+  if (state.workspaceMode === "PARTNER_COLLECTOR") {
+    renderPartnerCollectorTab(dom.dynamicTabPanel, state.activeTab, buildWorkspaceContext());
     return;
   }
   if (state.workspaceMode === "ADMIN") {
@@ -3241,10 +3491,19 @@ function renderJobModal() {
               <input id="mSchedSlot" type="text" value="${escapeHtml(job.preferredSchedule || "")}" placeholder="e.g., Tomorrow 2:00 PM" />
             </label>
           </div>
+          <label class="mt-8" style="flex-direction:row;align-items:center;gap:8px;">
+            <input id="mSchedCustResched" type="checkbox" ${job.rescheduledByCustomer ? "checked" : ""} style="width:auto;" />
+            <span>Customer requested reschedule</span>
+          </label>
           <label class="mt-8">
             Delay / Reschedule Remarks
             <textarea id="mSchedRemarks" rows="2" placeholder="Explain any delay, parts lead time, or new schedule...">${escapeHtml(job.scheduleRemarks || "")}</textarea>
           </label>
+          ${
+            !isStaffWorkspace && isAssignedTech
+              ? `<div id="mSchedOpenNotice" class="small mt-8" style="color:#FCD34D;">Note: Marking this job order as Rescheduled or Delayed automatically returns it to the Open Jobs Board so another available technician can claim it.</div>`
+              : ""
+          }
           <button id="mSchedSaveBtn" class="btn btn-primary btn-sm mt-8" type="submit">Save Schedule / Delay Remarks</button>
         </form>`
           : ""
@@ -3257,6 +3516,7 @@ function renderJobModal() {
       <div class="card-inset">
         <h4>🛡️ Manager / Admin Dispatch Controls</h4>
         <div class="row-gap mt-8">
+          ${state.roleAuth?.isAdmin && canAdminApproveJob(job) ? `<button id="mJobApproveReqBtn" class="btn btn-emerald btn-sm" type="button">✓ Approve Job Request</button>` : ""}
           ${job.status === "PENDING" ? `<button id="mJobPublishBtn" class="btn btn-emerald btn-sm" type="button">Open for Technicians</button>` : ""}
           ${
             job.requestedTechnicianId && job.managerApprovalStatus === "PENDING"
@@ -3281,17 +3541,22 @@ function renderJobModal() {
     }
 
     ${
-      isAssignedTech && !HISTORY_JOB_STATUSES.has(job.status)
+      isAssignedTech && (!HISTORY_JOB_STATUSES.has(job.status) || canTechnicianMarkCompleted(job))
         ? `
       <div class="card-inset">
         <h4>👷 Technician Field &amp; Repair Controls</h4>
+        ${
+          hasCustomerRecordedPayment(job)
+            ? `<div class="pill pill-emerald mt-8">💳 Customer recorded ${escapeHtml(job.paymentStatus)} payment (${escapeHtml(formatCentavos(job.paidAmountCentavos || 0))}) — ready to mark Completed</div>`
+            : ""
+        }
         <div class="row-gap mt-8">
           <button class="btn btn-outline btn-sm" data-m-track="ON_THE_WAY" type="button">🚚 On the Way</button>
           <button class="btn btn-outline btn-sm" data-m-track="NEAR_LOCATION" type="button">📍 Near Location</button>
           <button class="btn btn-outline btn-sm" data-m-track="ARRIVED" type="button">🏁 Arrived</button>
           ${job.status === "ACCEPTED" ? `<button class="btn btn-emerald btn-sm" data-m-status="INSPECTION" type="button">Start Inspection</button>` : ""}
           ${["INSPECTION", "APPROVED", "QUOTATION_SUBMITTED", "AWAITING_PARTS"].includes(job.status) ? `<button class="btn btn-emerald btn-sm" data-m-status="IN_PROGRESS" type="button">Start Repair</button>` : ""}
-          <button class="btn btn-primary btn-sm" data-m-status="COMPLETED" type="button">✓ Mark Completed</button>
+          ${canTechnicianMarkCompleted(job) ? `<button class="btn btn-primary btn-sm" data-m-status="COMPLETED" type="button">✓ Mark Completed</button>` : ""}
         </div>
 
         <form id="mSubmitQuoteForm" class="card mt-12">
@@ -3327,16 +3592,31 @@ function renderJobModal() {
     <!-- Quotations -->
     <div class="card-inset">
       <h4>📄 Quotations (${quotations.length})</h4>
-      ${
-        quotations.length === 0
-          ? `<p class="small muted">No quotation submitted by technician yet.</p>`
-          : quotations
-              .map(
-                (q) => `
+      ${(() => {
+        const jobAlreadyApproved = ["APPROVED", "IN_PROGRESS", "AWAITING_PARTS", "COMPLETED", "CUSTOMER_CONFIRMED", "CLOSED"].includes(job.status);
+        const hasApprovedQuote = quotations.some((x) => x.approvalStatus === "APPROVED");
+        if (quotations.length === 0) {
+          return `<p class="small muted">No quotation submitted by technician yet.</p>`;
+        }
+        return quotations
+          .map((q) => {
+            const effectiveStatus =
+              q.approvalStatus === "PENDING" && (hasApprovedQuote || jobAlreadyApproved)
+                ? hasApprovedQuote
+                  ? "SUPERSEDED"
+                  : "APPROVED"
+                : q.approvalStatus;
+            const canAct =
+              q.approvalStatus === "PENDING" &&
+              !hasApprovedQuote &&
+              !jobAlreadyApproved &&
+              job.customerId === uid &&
+              state.workspaceMode === "CUSTOMER";
+            return `
             <div class="card mt-8">
               <div class="row-between">
                 <strong>Quotation v${escapeHtml(q.version || 1)}</strong>
-                <span class="pill ${statusPillClass(q.approvalStatus)}">${escapeHtml(q.approvalStatus)}</span>
+                <span class="pill ${statusPillClass(effectiveStatus)}">${escapeHtml(effectiveStatus)}</span>
               </div>
               <div class="small muted mt-8">
                 Labor: ${escapeHtml(formatCentavos(q.laborCentavos))} • Parts: ${escapeHtml(formatCentavos(q.partsCentavos))} • Travel: ${escapeHtml(formatCentavos(q.travelCentavos))}
@@ -3346,7 +3626,7 @@ function renderJobModal() {
               <div class="mt-8 mono"><strong>Total: ${escapeHtml(formatCentavos(q.totalCentavos))}</strong></div>
               ${q.notes ? `<p class="small muted mt-8">${escapeHtml(q.notes)}</p>` : ""}
               ${
-                q.approvalStatus === "PENDING" && job.customerId === uid && state.workspaceMode === "CUSTOMER"
+                canAct
                   ? `
                 <div class="row-gap mt-8">
                   <button class="btn btn-emerald btn-sm" data-approve-quote="${escapeHtml(q.id)}" type="button">Approve Quotation</button>
@@ -3355,10 +3635,10 @@ function renderJobModal() {
                 </div>`
                   : ""
               }
-            </div>`
-              )
-              .join("")
-      }
+            </div>`;
+          })
+          .join("");
+      })()}
     </div>
 
     <!-- Customer Invoice & Payment -->
@@ -3384,7 +3664,7 @@ function renderJobModal() {
             : ""
         }
         ${
-          balanceCentavos > 0 && job.customerId === uid && state.workspaceMode === "CUSTOMER"
+          balanceCentavos > 0 && job.customerId === uid && state.workspaceMode === "CUSTOMER" && !["CLOSED", "CANCELLED"].includes(String(job.status || "").toUpperCase())
             ? `
           <form id="jobPaymentForm" class="form-grid mt-12">
             <label>
@@ -3502,17 +3782,25 @@ function renderJobModal() {
     const btn = dom.modalDialog.querySelector("#mSchedSaveBtn");
     btn.disabled = true;
     try {
-      await updateJobScheduleAndRemarks(
+      const schedStatus = dom.modalDialog.querySelector("#mSchedStatus").value;
+      const scheduleActorRole = !isStaffWorkspace && isAssignedTech ? "TECHNICIAN" : getActorRole();
+      const res = await updateJobScheduleAndRemarks(
         job,
         {
-          scheduleStatus: dom.modalDialog.querySelector("#mSchedStatus").value,
+          scheduleStatus: schedStatus,
           preferredSchedule: dom.modalDialog.querySelector("#mSchedSlot").value,
-          scheduleRemarks: dom.modalDialog.querySelector("#mSchedRemarks").value
+          scheduleRemarks: dom.modalDialog.querySelector("#mSchedRemarks").value,
+          rescheduledByCustomer: Boolean(dom.modalDialog.querySelector("#mSchedCustResched")?.checked)
         },
         getActorName(),
-        getActorRole()
+        scheduleActorRole
       );
-      showToast(`Updated schedule & delay remarks for ${job.jobCode}.`);
+      if (res?.returnedToOpen) {
+        closeModal();
+        showToast(`${job.jobCode} (${schedStatus}) returned to Open Jobs Board.`);
+      } else {
+        showToast(`Updated schedule & delay remarks for ${job.jobCode}.`);
+      }
     } catch (err) {
       showToast(err.message, true);
       btn.disabled = false;
@@ -3520,6 +3808,14 @@ function renderJobModal() {
   });
 
   // Staff modal handlers
+  dom.modalDialog.querySelector("#mJobApproveReqBtn")?.addEventListener("click", async () => {
+    try {
+      await adminApproveJobRequest(job, getActorName());
+      showToast(`Approved job request ${job.jobCode}!`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
   dom.modalDialog.querySelector("#mJobPublishBtn")?.addEventListener("click", async () => {
     try {
       await publishJobToOpen(job, getActorName(), job.departmentId || "", getActorRole(), state.departments);
@@ -4156,10 +4452,15 @@ function startPrivilegedSubscription(roleAuth) {
     state.privUnsub();
     state.privUnsub = null;
   }
-  if (!roleAuth.isAdmin && !roleAuth.isManager && !roleAuth.isPartnerManager) return;
+  if (!roleAuth.isAdmin && !roleAuth.isManager && !roleAuth.isPartnerManager && !roleAuth.isPartnerCollector) return;
 
   state.privUnsub = subscribePrivilegedStreams(
-    { isAdmin: roleAuth.isAdmin, isManager: roleAuth.isManager, isPartnerManager: roleAuth.isPartnerManager },
+    {
+      isAdmin: roleAuth.isAdmin,
+      isManager: roleAuth.isManager,
+      isPartnerManager: roleAuth.isPartnerManager,
+      isPartnerCollector: roleAuth.isPartnerCollector
+    },
     {
       onAllUsers: (list) => {
         state.allUsers = list;
@@ -4247,6 +4548,18 @@ function startPrivilegedSubscription(roleAuth) {
       },
       onPartnerDocuments: (list) => {
         state.partnerDocuments = list;
+        renderActiveTab();
+      },
+      onPartnerCollectors: (list) => {
+        state.partnerCollectors = list;
+        renderActiveTab();
+      },
+      onPartnerCollections: (list) => {
+        state.partnerCollections = list;
+        renderActiveTab();
+      },
+      onVisitorSessions: (list) => {
+        state.visitorSessions = list;
         renderActiveTab();
       },
       onError: (err) => {
@@ -4403,8 +4716,16 @@ function startWorkspaceSubscription(uid, roleAuth) {
       state.myPartnerProfiles = list;
       renderActiveTab();
     },
+    onMyPartnerSalesLogs: (list) => {
+      state.myPartnerSalesLogs = list;
+      renderActiveTab();
+    },
     onMyPartnerPayouts: (list) => {
       state.myPartnerPayouts = list;
+      renderActiveTab();
+    },
+    onMyPartnerCollections: (list) => {
+      state.myPartnerCollections = list;
       renderActiveTab();
     },
     onError: (err) => {
@@ -4429,6 +4750,7 @@ function reopenRolePicker() {
   dom.workspaceView.classList.add("hidden");
   dom.rolePickerView.classList.remove("hidden");
   renderRolePicker();
+  syncVisitorPresence("ONLINE");
 }
 
 function isTabValidForMode(tabId, mode) {
@@ -4443,6 +4765,8 @@ function defaultTabForMode(mode) {
       return "mgr-overview";
     case "PARTNER_MANAGER":
       return "pm-partners";
+    case "PARTNER_COLLECTOR":
+      return "col-collections";
     case "TECHNICIAN":
       return state.myTechProfile?.approvalStatus === "APPROVED" ? "tech-jobs" : "tech-open";
     default:
@@ -4452,13 +4776,34 @@ function defaultTabForMode(mode) {
 
 function enterWorkspaceWithMode(mode) {
   if (mode === "ADMIN" && !state.roleAuth.isAdmin) {
-    mode = state.roleAuth.isManager ? "MANAGER" : state.roleAuth.isPartnerManager ? "PARTNER_MANAGER" : "CUSTOMER";
+    mode = state.roleAuth.isManager
+      ? "MANAGER"
+      : state.roleAuth.isPartnerManager
+      ? "PARTNER_MANAGER"
+      : state.roleAuth.isPartnerCollector
+      ? "PARTNER_COLLECTOR"
+      : "CUSTOMER";
   }
   if (mode === "MANAGER" && !state.roleAuth.isManager && !state.roleAuth.isAdmin) {
-    mode = state.roleAuth.isPartnerManager ? "PARTNER_MANAGER" : "CUSTOMER";
+    mode = state.roleAuth.isPartnerManager
+      ? "PARTNER_MANAGER"
+      : state.roleAuth.isPartnerCollector
+      ? "PARTNER_COLLECTOR"
+      : "CUSTOMER";
   }
   if (mode === "PARTNER_MANAGER" && !state.roleAuth.isPartnerManager && !state.roleAuth.isAdmin) {
-    mode = state.roleAuth.isManager ? "MANAGER" : "CUSTOMER";
+    mode = state.roleAuth.isManager
+      ? "MANAGER"
+      : state.roleAuth.isPartnerCollector
+      ? "PARTNER_COLLECTOR"
+      : "CUSTOMER";
+  }
+  if (mode === "PARTNER_COLLECTOR" && !state.roleAuth.isPartnerCollector && !state.roleAuth.isAdmin) {
+    mode = state.roleAuth.isPartnerManager
+      ? "PARTNER_MANAGER"
+      : state.roleAuth.isManager
+      ? "MANAGER"
+      : "CUSTOMER";
   }
 
   state.workspaceMode = mode;
@@ -4807,6 +5152,20 @@ function renderPisoWifiPartnerCustomerTab() {
   const earned = Number(partner?.totalShareCentavos ?? partner?.totalEarnedShareCentavos ?? partner?.totalPartnerShareCentavos ?? 0);
   const liability = Number(partner?.liabilityBalanceCentavos || 0);
   const highRisk = partner ? isPartnerHighRisk(partner) : false;
+  const resetAtMs = Number(partner?.customerHistoryResetAtMillis || 0);
+  const partnerHistoryRows = partner
+    ? buildUnifiedPartnerHistory({
+        salesLogs: state.myPartnerSalesLogs.filter((s) => !s.partnerId || s.partnerId === partner.id),
+        payouts: state.myPartnerPayouts.filter((p) => !p.partnerId || p.partnerId === partner.id),
+        collections: state.myPartnerCollections.filter((c) => !c.partnerId || c.partnerId === partner.id),
+        resetAtMillis: resetAtMs
+      })
+    : [];
+  const latestDatedRow = partnerHistoryRows.find((r) => Number(r.shareEarnedCentavos || 0) > 0) || partnerHistoryRows[0] || null;
+  const historySummary = summarizePartnerHistory(partnerHistoryRows);
+  const lastShareAmt = Number(partner?.lastShareAmountCentavos ?? latestDatedRow?.shareEarnedCentavos ?? 0);
+  const lastSharePct = Number(partner?.lastSharePercent ?? latestDatedRow?.sharePercent ?? sharePct);
+  const lastShareDateMs = Number(partner?.lastShareDateMillis ?? latestDatedRow?.dateMillis ?? 0);
   const monthlyGrossSalesPesos = Math.max(0, (Number(state.roiDailyNetPesos) || 0) * 30);
   const roi = computeRoiBreakEven({
     machineCostPesos: Number(state.roiInvestmentPesos) || 18000,
@@ -4841,7 +5200,8 @@ function renderPisoWifiPartnerCustomerTab() {
           </div>
           <div class="kpi-grid mt-12">
             <div class="kpi-box"><div class="kpi-value">${escapeHtml(formatCentavos(totalSales))}</div><div class="kpi-label">Total Sales</div></div>
-            <div class="kpi-box"><div class="kpi-value">${escapeHtml(formatCentavos(earned))}</div><div class="kpi-label">Partner Share</div></div>
+            <div class="kpi-box"><div class="kpi-value">${escapeHtml(formatCentavos(earned))}</div><div class="kpi-label">Partner Share (${sharePct}%)</div></div>
+            <div class="kpi-box"><div class="kpi-value">${escapeHtml(formatCentavos(lastShareAmt))}</div><div class="kpi-label">Latest Share (${lastSharePct}%) • ${escapeHtml(lastShareDateMs ? formatShortDate(lastShareDateMs) : "Pending")}</div></div>
             <div class="kpi-box"><div class="kpi-value">${escapeHtml(formatCentavos(liability))}</div><div class="kpi-label">Liability Balance</div></div>
           </div>
           <div class="card-inset mt-12">
@@ -4995,7 +5355,87 @@ function renderPisoWifiPartnerCustomerTab() {
         </div>
       </div>
     </div>
+
+    ${
+      partner
+        ? `
+      <div class="card mt-12" id="custPartnerHistoryCard">
+        <div class="row-between">
+          <div>
+            <h3 style="margin:0;">📜 ${escapeHtml(t("partnerHistoryHeading"))} (${partnerHistoryRows.length})</h3>
+            <p class="small muted">${resetAtMs > 0 ? `Showing entries since reset on ${escapeHtml(formatShortDate(resetAtMs))}.` : escapeHtml(t("partnerHistorySub"))}</p>
+          </div>
+          <button id="custResetPartnerHistoryBtn" class="btn btn-danger btn-sm" type="button">${escapeHtml(t("resetHistoryBtn"))}</button>
+        </div>
+        <div class="history-summary-strip">
+          <div class="history-summary-box">
+            <span class="small muted">${escapeHtml(t("totalGrossAmount"))}</span>
+            <strong>${escapeHtml(formatCentavos(historySummary.totalGrossCentavos))}</strong>
+          </div>
+          <div class="history-summary-box">
+            <span class="small muted">${escapeHtml(t("totalAmountShared"))}</span>
+            <strong style="color:#6EE7B7;">${escapeHtml(formatCentavos(historySummary.totalSharedCentavos))}</strong>
+          </div>
+          <div class="history-summary-box">
+            <span class="small muted">${escapeHtml(t("totalBillsDeducted"))}</span>
+            <strong>${escapeHtml(formatCentavos(historySummary.totalBillsCentavos))}</strong>
+          </div>
+        </div>
+        <div style="overflow-x:auto;" class="mt-8">
+          <table style="width:100%;border-collapse:collapse;font-size:0.84rem;">
+            <thead>
+              <tr style="border-bottom:1px solid var(--border);text-align:left;color:#94A3B8;">
+                <th style="padding:8px;">${escapeHtml(t("colDate"))}</th>
+                <th style="padding:8px;">${escapeHtml(t("colType"))}</th>
+                <th style="padding:8px;">${escapeHtml(t("colGrossAmount"))}</th>
+                <th style="padding:8px;">${escapeHtml(t("colBills"))}</th>
+                <th style="padding:8px;">${escapeHtml(t("colSharePct"))}</th>
+                <th style="padding:8px;">${escapeHtml(t("colAmountShared"))}</th>
+                <th style="padding:8px;">${escapeHtml(t("colDetailsNotes"))}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                partnerHistoryRows.length === 0
+                  ? `<tr><td colspan="7" class="muted" style="padding:12px;">${escapeHtml(t("noPartnerHistoryMsg"))}</td></tr>`
+                  : partnerHistoryRows
+                      .slice(0, 30)
+                      .map((row) => {
+                        const grossVal = Number(row.grossCentavos ?? row.grossSalesCentavos ?? 0);
+                        const sharedVal = Number(row.shareAmountCentavos ?? row.shareEarnedCentavos ?? 0);
+                        const rowType = row.type || row.kind || "";
+                        const rowLabel = row.typeLabel || row.label || rowType;
+                        return `
+                    <tr style="border-bottom:1px solid rgba(148,163,184,0.12);">
+                      <td style="padding:8px;">${escapeHtml(formatShortDate(row.dateMillis))}</td>
+                      <td style="padding:8px;"><span class="pill ${rowType === "PAYOUT" ? "pill-emerald" : rowType === "COLLECTION" ? "pill-info" : rowType === "SHARE_RATE" || rowType === "RATE_UPDATE" ? "pill-warn" : "pill-neutral"}">${escapeHtml(rowLabel)}</span></td>
+                      <td style="padding:8px;"><strong>${grossVal > 0 ? escapeHtml(formatCentavos(grossVal)) : "₱0.00"}</strong></td>
+                      <td style="padding:8px;">${row.billsCentavos > 0 ? escapeHtml(formatCentavos(row.billsCentavos)) : "₱0.00"}</td>
+                      <td style="padding:8px;"><strong>${escapeHtml(row.sharePercent)}%</strong></td>
+                      <td style="padding:8px;"><strong style="color:#6EE7B7;">${sharedVal > 0 ? escapeHtml(formatCentavos(sharedVal)) : rowType === "SHARE_RATE" || rowType === "RATE_UPDATE" ? "Rate Updated" : "₱0.00"}</strong></td>
+                      <td style="padding:8px;" class="small muted">${escapeHtml(row.notes || "—")}${row.actorName ? ` • ${escapeHtml(row.actorName)}` : ""}</td>
+                    </tr>`;
+                      })
+                      .join("")
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>`
+        : ""
+    }
   `;
+
+  panel.querySelector("#custResetPartnerHistoryBtn")?.addEventListener("click", async () => {
+    if (!partner) return;
+    if (!window.confirm("Reset your Partner Share & Payout history view? You can clear old entries from your dashboard.")) return;
+    try {
+      await resetCustomerPartnerHistory(partner);
+      showToast("Customer partner history has been reset.");
+    } catch (err) {
+      showToast(formatActionableErrorWithNextStep(err, "Reset History"), true);
+    }
+  });
 
   panel.querySelector("#custApplyPartnerForm")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -5005,7 +5445,10 @@ function renderPisoWifiPartnerCustomerTab() {
       const code = await applyForPisoWifiPartner({
         userProfile: state.userProfile,
         cityArea: panel.querySelector("#custPartnerCity")?.value || "",
-        notes: panel.querySelector("#custPartnerNotes")?.value || ""
+        notes: panel.querySelector("#custPartnerNotes")?.value || "",
+        partnerDepartments: state.partnerDepartments || [],
+        branches: state.branches || [],
+        partnerManagers: state.allManagers || []
       });
       showToast(`PisoWiFi Partner application (${code}) submitted for approval!`);
     } catch (err) {
@@ -5210,7 +5653,7 @@ function renderPublicStorefront() {
   }
 
   if (dom.frontProductsGrid) {
-    const prods = state.storefrontProducts.slice(0, 9);
+    const prods = state.storefrontProducts.slice(0, 50);
     dom.frontProductsGrid.innerHTML = prods.length === 0
       ? `<div class="card"><p class="muted small">Sign in to explore live Parts &amp; PisoWiFi hardware inventory.</p></div>`
       : prods
@@ -5227,7 +5670,7 @@ function renderPublicStorefront() {
             <h4 class="mt-8" style="margin-bottom:4px;">${escapeHtml(p.name)}</h4>
             <div class="mono" style="font-weight:700;color:var(--primary);">${escapeHtml(formatCentavos(p.priceCentavos))}</div>
             <p class="small muted mt-8">${escapeHtml((p.description || "").slice(0, 110))}</p>
-            <button class="btn btn-primary btn-sm mt-8" data-fs-product="${escapeHtml(p.id)}" type="button">Order / Details →</button>
+            <button class="btn btn-primary btn-sm mt-8" data-fs-product="${escapeHtml(p.id)}" type="button">${escapeHtml(t("orderDetailsBtn"))}</button>
           </div>`;
           })
           .join("");
@@ -5268,28 +5711,34 @@ function startStorefrontCarousel() {
 }
 
 function showPublicStorefrontScreen() {
+  state.visitorSurface = "STOREFRONT";
   dom.workspaceView.classList.add("hidden");
   dom.rolePickerView.classList.add("hidden");
   dom.authView.classList.add("hidden");
   dom.frontStoreView?.classList.remove("hidden");
   renderPublicStorefront();
+  syncVisitorPresence("ONLINE");
 }
 
 function showAuthScreen() {
+  state.visitorSurface = "AUTH";
   dom.frontStoreView?.classList.add("hidden");
   dom.workspaceView.classList.add("hidden");
   dom.rolePickerView.classList.add("hidden");
   dom.authView.classList.remove("hidden");
+  syncVisitorPresence("ONLINE");
 }
 
 function renderRolePicker() {
   const user = state.currentUser;
   if (!user || !dom.rolePickerCard) return;
 
-  const { isPrimaryAdmin, isCoAdmin, isAdmin, isManager, isPartnerManager, myManagerRecord } = state.roleAuth;
+  const { isPrimaryAdmin, isCoAdmin, isAdmin, isManager, isPartnerManager, isPartnerCollector, myManagerRecord } = state.roleAuth;
   const mgrStatus = myManagerRecord?.status || "";
   const userName = state.userProfile?.displayName || user.displayName || user.email?.split("@")[0] || "WiFast User";
   const userEmail = user.email || "";
+
+  const colStatus = String(state.roleAuth.myCollectorRecord?.status || "").toUpperCase();
 
   let statusBadgeHtml = "";
   if (isPrimaryAdmin) {
@@ -5298,6 +5747,10 @@ function renderRolePicker() {
     statusBadgeHtml = `<span class="pill pill-success">Authorized Co-Admin</span>`;
   } else if (isPartnerManager) {
     statusBadgeHtml = `<span class="pill pill-emerald">Authorized PisoWiFi Partner Manager</span>`;
+  } else if (isPartnerCollector) {
+    statusBadgeHtml = `<span class="pill pill-emerald">Authorized PisoWiFi Collector Staff</span>`;
+  } else if (colStatus === "PENDING") {
+    statusBadgeHtml = `<span class="pill pill-warning">Partner Collector Hire Pending Admin Approval</span>`;
   } else if (isManager) {
     statusBadgeHtml = `<span class="pill pill-info">Authorized Operations Manager</span>`;
   } else if (mgrStatus === "PENDING") {
@@ -5329,11 +5782,19 @@ function renderRolePicker() {
     ? "Admin"
     : isPartnerManager
     ? "Partner Manager"
+    : isPartnerCollector
+    ? "Collector Staff"
     : isManager
     ? "Manager"
     : "Authorized Staff Only";
 
   dom.rolePickerCard.innerHTML = `
+    <div class="row-between mb-8">
+      <span class="pill pill-info">${escapeHtml(t("langLabel"))}</span>
+      <select id="rolePickerLangSelect" class="lang-select" aria-label="Language">
+        ${SUPPORTED_LANGUAGES.map((l) => `<option value="${l.code}" ${state.langPref === l.code ? "selected" : ""}>🌐 ${l.shortLabel} • ${l.label}</option>`).join("")}
+      </select>
+    </div>
     <div class="auth-hero">
       <img src="/icon.svg" alt="WiFast Repair Hub Logo" class="brand-logo" />
       <div style="flex:1;">
@@ -5343,7 +5804,7 @@ function renderRolePicker() {
       </div>
     </div>
 
-    <p style="margin:0 0 14px;font-weight:600;">Select which WiFast workspace you belong to:</p>
+    <p style="margin:0 0 14px;font-weight:600;">${escapeHtml(t("rolePickerPrompt"))}</p>
 
     ${
       state.rolePickerError
@@ -5384,7 +5845,7 @@ function renderRolePicker() {
           <div class="muted small mt-8">
             ${
               isManager || isAdmin
-                ? "Authorized Operations Manager workspace for Repairs, Technicians, Branches &amp; Shop."
+                ? "Authorized Operations Manager workspace for Repairs, Technicians &amp; Shop."
                 : isPartnerManager
                 ? "Your account is assigned to PisoWiFi Partner Manager (separate workspace below)."
                 : "First-time sign in? Click here to apply as an Operations Manager with your contact number."
@@ -5403,7 +5864,23 @@ function renderRolePicker() {
               <strong>PisoWiFi Partner Manager</strong>
               <span class="pill pill-emerald">Partners Only</span>
             </div>
-            <div class="muted small mt-8">Dedicated workspace exclusively for PisoWiFi Business Partners, sales logs, liability alerts &amp; payouts.</div>
+            <div class="muted small mt-8">Dedicated workspace exclusively for PisoWiFi Business Partners, collectors, collection schedules &amp; dated shares.</div>
+          </div>
+        </button>`
+          : ""
+      }
+
+      ${
+        isPartnerCollector || isAdmin
+          ? `
+        <button class="role-card" id="pickRolePartnerCollector" ${state.roleBusy ? "disabled" : ""} type="button">
+          <div class="role-icon-box">🪙</div>
+          <div style="flex:1;">
+            <div class="row-between">
+              <strong>Partner Collector Staff</strong>
+              <span class="pill pill-emerald">Coin Collections</span>
+            </div>
+            <div class="muted small mt-8">Dedicated staff workspace to collect PisoWiFi coins on scheduled dates and report gross sales, bills &amp; partner shares.</div>
           </div>
         </button>`
           : ""
@@ -5455,10 +5932,14 @@ function renderRolePicker() {
     </div>
 
     <button id="rolePickerSignOutBtn" class="btn btn-outline btn-lg mt-16" type="button">
-      Use a different Google account
+      ${escapeHtml(t("useDiffGoogleBtn"))}
     </button>
     <p class="muted small mt-12" style="text-align:center;">Protected by WiFast Role-Based Security.</p>
   `;
+
+  dom.rolePickerCard.querySelector("#rolePickerLangSelect")?.addEventListener("change", (ev) => {
+    setLanguagePreference(ev.target.value, true);
+  });
 
   dom.rolePickerCard.querySelector("#pickRoleCustomer")?.addEventListener("click", async () => {
     state.roleBusy = true;
@@ -5490,6 +5971,12 @@ function renderRolePicker() {
   dom.rolePickerCard.querySelector("#pickRolePartnerManager")?.addEventListener("click", () => {
     if (isAdmin || isPartnerManager) {
       enterWorkspaceWithMode("PARTNER_MANAGER");
+    }
+  });
+
+  dom.rolePickerCard.querySelector("#pickRolePartnerCollector")?.addEventListener("click", () => {
+    if (isAdmin || isPartnerCollector) {
+      enterWorkspaceWithMode("PARTNER_COLLECTOR");
     }
   });
 
@@ -5530,6 +6017,8 @@ function renderRolePicker() {
 
   dom.rolePickerCard.querySelector("#rolePickerSignOutBtn")?.addEventListener("click", async () => {
     setNeedsRoleSelection(false);
+    await syncVisitorPresence("OFFLINE");
+    rotateVisitorSession();
     await signOutAccount();
   });
 }
@@ -5603,8 +6092,14 @@ async function initApp() {
     state.pendingPostAuthTab = "new-request";
   }
 
-  // Theme auto-detection & system preference listener
+  // Theme & Language controllers
   initThemeController();
+  applyLanguageToStaticDom();
+  [dom.fsLangSelect, dom.authLangSelect, dom.wsLangSelect].forEach((sel) => {
+    sel?.addEventListener("change", (ev) => {
+      setLanguagePreference(ev.target.value, true);
+    });
+  });
 
   // Web Public Storefront Setup
   dom.fsBookRepairBtn?.addEventListener("click", () => {
@@ -5636,7 +6131,7 @@ async function initApp() {
 
   dom.toggleRegisterBtn.addEventListener("click", () => {
     const isHidden = dom.registerForm.classList.toggle("hidden");
-    dom.toggleRegisterBtn.textContent = isHidden ? "Create User (Register)" : "Hide Create User Form";
+    dom.toggleRegisterBtn.textContent = isHidden ? t("createUserBtn") : t("hideRegisterBtn");
   });
 
   const updateRegisterSubmitLabel = (role) => {
@@ -5682,8 +6177,28 @@ async function initApp() {
     closeModal();
     setNeedsRoleSelection(false);
     state.justSignedInViaButton = false;
+    await syncVisitorPresence("OFFLINE");
+    rotateVisitorSession();
     await signOutAccount();
   });
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      syncVisitorPresence(document.visibilityState === "hidden" ? "IDLE" : "ONLINE");
+    });
+  }
+  window.addEventListener("pagehide", () => {
+    syncVisitorPresence("OFFLINE");
+  });
+  if (state.visitorHeartbeatTimer) clearInterval(state.visitorHeartbeatTimer);
+  state.visitorHeartbeatTimer = setInterval(() => {
+    if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+      syncVisitorPresence("ONLINE");
+    }
+    if (state.workspaceMode === "ADMIN" && state.activeTab === "adm-overview") {
+      renderActiveTab();
+    }
+  }, 25000);
 
   dom.aiAssistantBtn?.addEventListener("click", () => openAiAssistantModal());
   dom.reopenRolePickerBtn?.addEventListener("click", () => reopenRolePicker());
@@ -5725,6 +6240,7 @@ async function initApp() {
     if (!user) {
       state.currentUser = null;
       state.userProfile = null;
+      state.visitorSessions = [];
       state.justSignedInViaButton = false;
       state.roleAuth = {
         isPrimaryAdmin: false,
@@ -5733,7 +6249,9 @@ async function initApp() {
         isManager: false,
         isPartnerManager: false,
         managerType: "OPERATIONS",
-        myManagerRecord: null
+        myManagerRecord: null,
+        isPartnerCollector: false,
+        myCollectorRecord: null
       };
       state.rolePickerError = "";
       state.showApplyManagerForm = false;
@@ -5768,6 +6286,8 @@ async function initApp() {
       ? "ADMIN"
       : state.roleAuth.isPartnerManager
       ? "PARTNER_MANAGER"
+      : state.roleAuth.isPartnerCollector
+      ? "PARTNER_COLLECTOR"
       : state.roleAuth.isManager
       ? "MANAGER"
       : resolvedRole === "TECHNICIAN"
@@ -5785,6 +6305,7 @@ async function initApp() {
       (savedMode === "ADMIN" && state.roleAuth.isAdmin) ||
       (savedMode === "MANAGER" && (state.roleAuth.isManager || state.roleAuth.isAdmin)) ||
       (savedMode === "PARTNER_MANAGER" && (state.roleAuth.isPartnerManager || state.roleAuth.isAdmin)) ||
+      (savedMode === "PARTNER_COLLECTOR" && (state.roleAuth.isPartnerCollector || state.roleAuth.isAdmin)) ||
       savedMode === "TECHNICIAN" ||
       savedMode === "CUSTOMER";
 

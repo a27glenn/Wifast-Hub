@@ -81,6 +81,16 @@ service cloud.firestore {
       return isAnyManager() && managerType() == 'PISOWIFI_PARTNER';
     }
 
+    function collectorDocPath() {
+      return /databases/$(database)/documents/partner_collectors/$(normalizedAuthEmail());
+    }
+
+    function isPartnerCollector() {
+      return hasVerifiedEmail() &&
+        exists(collectorDocPath()) &&
+        get(collectorDocPath()).data.status == 'ACTIVE';
+    }
+
     function isManager() {
       return isOperationsManager();
     }
@@ -537,7 +547,7 @@ service cloud.firestore {
              data.keys().hasOnly(['actorId', 'actorName', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
              data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128 &&
              data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
-             data.actorRole in ['CUSTOMER', 'TECHNICIAN', 'MANAGER', 'CO_ADMIN', 'ADMIN'] &&
+             data.actorRole in ['CUSTOMER', 'TECHNICIAN', 'MANAGER', 'PARTNER_COLLECTOR', 'CO_ADMIN', 'ADMIN'] &&
              data.action is string && data.action.size() >= 2 && data.action.size() <= 60 &&
              data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 40 &&
              data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
@@ -705,13 +715,14 @@ service cloud.firestore {
                'managerNames', 'maxManagers', 'active', 'updatedBy', 'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'name', 'description', 'serviceCategories', 'managerEmails',
+               'name', 'description', 'serviceCategories', 'serviceAreas', 'managerEmails',
                'managerNames', 'maxManagers', 'technicianIds', 'technicianNames', 'maxTechnicians',
                'active', 'updatedBy', 'createdAt', 'updatedAt'
              ]) &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
              data.description is string && data.description.size() <= 300 &&
              data.serviceCategories is list && data.serviceCategories.size() <= 25 &&
+             (!('serviceAreas' in data) || (data.serviceAreas is list && data.serviceAreas.size() <= 30)) &&
              data.managerEmails is list && data.managerEmails.size() <= data.maxManagers &&
              data.managerNames is map &&
              data.maxManagers is int && data.maxManagers >= 2 && data.maxManagers <= 20 &&
@@ -791,6 +802,33 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
+    function isValidVisitorSession(data) {
+      return data.keys().hasAll([
+               'sessionId', 'visitorUid', 'visitorName', 'visitorRole', 'platform',
+               'surface', 'status', 'startedAtMillis', 'lastSeenAtMillis', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'sessionId', 'visitorUid', 'visitorName', 'visitorRole', 'platform',
+               'surface', 'activeTab', 'cityArea', 'language', 'status', 'deviceSummary',
+               'startedAtMillis', 'lastSeenAtMillis', 'createdAt', 'updatedAt'
+             ]) &&
+             data.sessionId is string && data.sessionId.size() >= 8 && data.sessionId.size() <= 128 &&
+             data.visitorUid is string && data.visitorUid.size() <= 128 &&
+             data.visitorName is string && data.visitorName.size() >= 1 && data.visitorName.size() <= 80 &&
+             data.visitorRole in ['GUEST', 'CUSTOMER', 'TECHNICIAN', 'MANAGER', 'PARTNER_COLLECTOR', 'CO_ADMIN', 'ADMIN'] &&
+             data.platform in ['ANDROID', 'WEB', 'WINDOWS'] &&
+             data.surface is string && data.surface.size() >= 1 && data.surface.size() <= 60 &&
+             (!('activeTab' in data) || (data.activeTab is string && data.activeTab.size() <= 80)) &&
+             (!('cityArea' in data) || (data.cityArea is string && data.cityArea.size() <= 80)) &&
+             (!('language' in data) || (data.language is string && data.language.size() <= 16)) &&
+             data.status in ['ONLINE', 'IDLE', 'OFFLINE'] &&
+             (!('deviceSummary' in data) || (data.deviceSummary is string && data.deviceSummary.size() <= 160)) &&
+             data.startedAtMillis is int && data.startedAtMillis > 0 &&
+             data.lastSeenAtMillis is int && data.lastSeenAtMillis >= data.startedAtMillis &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     function isValidAffiliateReferral(data) {
       return data.keys().hasAll([
                'referrerUid', 'referrerCode', 'referrerName', 'referrerRole',
@@ -844,11 +882,96 @@ service cloud.firestore {
     }
 
     function isManagerInPartnerDept(deptId) {
-      return isAnyManager() && (
-        deptId == '' ||
-        !exists(/databases/$(database)/documents/partner_departments/$(deptId)) ||
-        request.auth.token.email.lower() in get(/databases/$(database)/documents/partner_departments/$(deptId)).data.managerEmails
+      return isPartnerManager() && hasVerifiedEmail() &&
+             deptId != '' &&
+             exists(/databases/$(database)/documents/partner_departments/$(deptId)) &&
+             request.auth.token.email.lower() in get(/databases/$(database)/documents/partner_departments/$(deptId)).data.managerEmails;
+    }
+
+    function isPartnerManagerForBranch(branchId) {
+      return isPartnerManager() && hasVerifiedEmail() &&
+             branchId != '' &&
+             exists(/databases/$(database)/documents/branches/$(branchId)) &&
+             request.auth.token.email.lower() in get(/databases/$(database)/documents/branches/$(branchId)).data.get('partnerManagerEmails', []);
+    }
+
+    function isPartnerManagerForPartnerData(data) {
+      return isPartnerManager() && hasVerifiedEmail() && (
+        (data.get('assignedManagerEmail', '') != '' &&
+         data.get('assignedManagerEmail', '').lower() == request.auth.token.email.lower()) ||
+        (data.get('assignedManagerEmail', '') == '' && (
+          isManagerInPartnerDept(data.get('departmentId', '')) ||
+          isPartnerManagerForBranch(data.get('branchId', ''))
+        ))
       );
+    }
+
+    function isPartnerManagerForSubRecord(data) {
+      return isPartnerManager() && hasVerifiedEmail() && (
+        isPartnerManagerForPartnerData(data) ||
+        (
+          data.get('partnerId', '') != '' &&
+          exists(/databases/$(database)/documents/pisowifi_partners/$(data.partnerId)) &&
+          isPartnerManagerForPartnerData(get(/databases/$(database)/documents/pisowifi_partners/$(data.partnerId)).data)
+        )
+      );
+    }
+
+    function isValidPartnerCollector(data) {
+      return data.keys().hasAll([
+               'collectorEmail', 'displayName', 'managerEmail', 'slotNumber',
+               'status', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'collectorEmail', 'uid', 'displayName', 'phone', 'managerEmail',
+               'managerUid', 'managerName', 'slotNumber', 'departmentId',
+               'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.collectorEmail is string && data.collectorEmail.size() >= 3 && data.collectorEmail.size() <= 160 &&
+             (!('uid' in data) || (data.uid is string && data.uid.size() <= 128)) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+             data.managerEmail is string && data.managerEmail.size() >= 3 && data.managerEmail.size() <= 160 &&
+             (!('managerUid' in data) || (data.managerUid is string && data.managerUid.size() <= 128)) &&
+             (!('managerName' in data) || (data.managerName is string && data.managerName.size() <= 80)) &&
+             data.slotNumber is int && data.slotNumber >= 1 && data.slotNumber <= 2 &&
+             (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128)) &&
+             data.status in ['PENDING', 'ACTIVE', 'SUSPENDED', 'REJECTED'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function collectorSlotDocPath(managerEmail, slotNumber) {
+      return /databases/$(database)/documents/partner_collector_slots/$(managerEmail.lower().replace('[^a-z0-9_-]', '_') + '_slot_' + string(slotNumber));
+    }
+
+    function isValidPartnerCollection(data) {
+      return data.keys().hasAll([
+               'partnerId', 'customerUid', 'partnerCode', 'partnerName',
+               'managerEmail', 'collectorEmail', 'collectorName',
+               'scheduledDateMillis', 'grossSalesCentavos', 'billsCentavos',
+               'customerShareCentavos', 'sharePercent', 'status',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.partnerId is string && data.partnerId.size() >= 1 && data.partnerId.size() <= 128 &&
+             data.customerUid is string && data.customerUid.size() >= 1 && data.customerUid.size() <= 128 &&
+             data.partnerCode is string && data.partnerCode.size() >= 3 && data.partnerCode.size() <= 40 &&
+             data.partnerName is string && data.partnerName.size() >= 1 && data.partnerName.size() <= 120 &&
+             data.managerEmail is string && data.managerEmail.size() >= 3 && data.managerEmail.size() <= 160 &&
+             data.collectorEmail is string && data.collectorEmail.size() >= 3 && data.collectorEmail.size() <= 160 &&
+             data.collectorName is string && data.collectorName.size() >= 1 && data.collectorName.size() <= 80 &&
+             data.scheduledDateMillis is int && data.scheduledDateMillis > 0 &&
+             (!('collectedDateMillis' in data) || (data.collectedDateMillis is int && data.collectedDateMillis >= 0)) &&
+             data.grossSalesCentavos is int && data.grossSalesCentavos >= 0 &&
+             data.billsCentavos is int && data.billsCentavos >= 0 &&
+             data.customerShareCentavos is int && data.customerShareCentavos >= 0 &&
+             data.sharePercent is number && data.sharePercent >= 0 && data.sharePercent <= 95 &&
+             data.status in ['SCHEDULED', 'COLLECTED', 'VERIFIED', 'CANCELLED'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
     }
 
     // --- COLLECTIONS ---
@@ -1142,6 +1265,7 @@ service cloud.firestore {
                        incoming().customerId == existing().customerId &&
                        incoming().jobCode == existing().jobCode &&
                        incoming().createdAt == existing().createdAt &&
+                       isValidRepairJobFields(incoming()) &&
                        (
                          (
                            request.auth.uid in existing().memberUids &&
@@ -1164,23 +1288,44 @@ service cloud.firestore {
                                  'latestNotes', 'updatedAt'
                                ]) &&
                                isApprovedTechnician() &&
-                               isValidRepairJobFields(incoming()) &&
                                (
                                  (existing().status == 'ACCEPTED' && incoming().status == 'INSPECTION') ||
                                  (existing().status in ['ACCEPTED', 'INSPECTION', 'QUOTATION_SUBMITTED', 'AWAITING_APPROVAL', 'APPROVED'] && incoming().status in ['QUOTATION_SUBMITTED', 'AWAITING_APPROVAL']) ||
                                  (existing().status == 'QUOTATION_SUBMITTED' && incoming().status in ['IN_PROGRESS', 'AWAITING_PARTS'] && get(/databases/$(database)/documents/platform_settings/config).data.requireCustomerQuotationApproval == false) ||
-                                 (existing().status == 'APPROVED' && incoming().status in ['IN_PROGRESS', 'AWAITING_PARTS', 'COMPLETED']) ||
-                                 (existing().status == 'AWAITING_PARTS' && incoming().status in ['IN_PROGRESS', 'COMPLETED']) ||
-                                 (existing().status == 'IN_PROGRESS' && incoming().status in ['AWAITING_PARTS', 'COMPLETED']) ||
-                                 (incoming().status == existing().status)
-                               )
-                             ) ||
-                             (
-                               existing().customerId == request.auth.uid &&
+                                 (existing().status == 'APPROVED' && incoming().status in ['IN_PROGRESS', 'AWAITING_PARTS']) ||
+                                 (existing().status == 'AWAITING_PARTS' && incoming().status == 'IN_PROGRESS') ||
+                                 (existing().status == 'IN_PROGRESS' && incoming().status == 'AWAITING_PARTS') ||
+                                 (existing().status in ['ACCEPTED', 'INSPECTION', 'QUOTATION_SUBMITTED', 'AWAITING_APPROVAL', 'APPROVED', 'AWAITING_PARTS', 'IN_PROGRESS', 'DISPUTED'] && incoming().status == 'COMPLETED') ||
+                                  (incoming().status == existing().status)
+                                )
+                              ) ||
+                              (
+                                existing().technicianId == request.auth.uid &&
+                                isApprovedTechnician() &&
+                                incoming().status == 'OPEN' &&
+                                incoming().technicianId == '' &&
+                                incoming().technicianName == '' &&
+                                incoming().requestedTechnicianId == '' &&
+                                incoming().requestedTechnicianName == '' &&
+                                incoming().managerApprovalStatus == 'NONE' &&
+                                incoming().fieldTrackingStatus == 'NONE' &&
+                                (incoming().scheduleStatus in ['RESCHEDULED', 'DELAYED'] || incoming().rescheduledByCustomer == true) &&
+                                incoming().memberUids.size() == 1 &&
+                                incoming().memberUids[0] == existing().customerId &&
+                                incoming().diff(existing()).affectedKeys().hasOnly([
+                                  'status', 'technicianId', 'technicianName', 'memberUids',
+                                  'requestedTechnicianId', 'requestedTechnicianName', 'managerApprovalStatus',
+                                  'fieldTrackingStatus', 'fieldTrackingNote',
+                                  'preferredDateMillis', 'preferredSchedule',
+                                  'scheduleStatus', 'scheduleRemarks', 'rescheduledByCustomer',
+                                  'latestNotes', 'updatedAt'
+                                ])
+                              ) ||
+                              (
+                                existing().customerId == request.auth.uid &&
                                incoming().technicianId == existing().technicianId &&
                                incoming().memberUids == existing().memberUids &&
                                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'paidAmountCentavos', 'hasReview', 'latestNotes', 'updatedAt']) &&
-                               isValidRepairJobFields(incoming()) &&
                                (
                                  (existing().status in ['PENDING', 'OPEN', 'ACCEPTED', 'INSPECTION', 'QUOTATION_SUBMITTED', 'AWAITING_APPROVAL'] && incoming().status == 'CANCELLED') ||
                                  (existing().status in ['ACCEPTED', 'INSPECTION', 'QUOTATION_SUBMITTED', 'AWAITING_APPROVAL', 'APPROVED', 'IN_PROGRESS', 'AWAITING_PARTS'] && incoming().status in ['APPROVED', 'INSPECTION', 'IN_PROGRESS', 'AWAITING_PARTS']) ||
@@ -1197,7 +1342,6 @@ service cloud.firestore {
                            existing().technicianId == '' &&
                            exists(/databases/$(database)/documents/technicians/$(request.auth.uid)) &&
                            isApprovedTechnician() &&
-                           isValidRepairJobFields(incoming()) &&
                            (
                              (
                                incoming().status == 'ACCEPTED' &&
@@ -1232,13 +1376,9 @@ service cloud.firestore {
                              'preferredDateMillis', 'scheduleStatus', 'scheduleRemarks', 'rescheduledByCustomer',
                              'warrantyDays', 'completedAtMillis', 'qrMachineCode', 'branchId', 'recurringRepairId',
                              'latestNotes', 'updatedAt'
-                           ]) &&
-                           isValidRepairJobFields(incoming())
+                           ])
                          ) ||
-                         (
-                           isAdmin() &&
-                           isValidRepairJobFields(incoming())
-                         )
+                         isAdmin()
                        );
       allow delete: if isSignedIn() && isValidId(jobId) && (isAdmin() || isManager());
 
@@ -1268,6 +1408,16 @@ service cloud.firestore {
                              getAfter(/databases/$(database)/documents/repair_jobs/$(jobId)).data.technicianId == request.auth.uid &&
                              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
                              request.auth.uid in incoming().memberUids
+                           ) ||
+                           (
+                             isApprovedTechnician() &&
+                             request.auth.uid in existing().memberUids &&
+                             request.auth.uid != existing().customerId &&
+                             getAfter(/databases/$(database)/documents/repair_jobs/$(jobId)).data.status == 'OPEN' &&
+                             getAfter(/databases/$(database)/documents/repair_jobs/$(jobId)).data.technicianId == '' &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+                             incoming().memberUids.size() == 1 &&
+                             incoming().memberUids[0] == existing().customerId
                            )
                          );
         allow delete: if isSignedIn() && isValidId(jobId) && (isAdmin() || isManager());
@@ -1303,7 +1453,7 @@ service cloud.firestore {
                            (
                              request.auth.uid == existing().customerId &&
                              (
-                               (existing().approvalStatus == 'PENDING' && incoming().approvalStatus in ['APPROVED', 'REJECTED']) ||
+                               (existing().approvalStatus == 'PENDING' && incoming().approvalStatus in ['APPROVED', 'REJECTED', 'SUPERSEDED']) ||
                                (existing().approvalStatus == 'APPROVED' && incoming().approvalStatus == 'APPROVED')
                              ) &&
                              incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'rejectionReason', 'updatedAt'])
@@ -1327,11 +1477,11 @@ service cloud.firestore {
                          isValidMessage(incoming()) &&
                          incoming().jobId == jobId &&
                          incoming().senderId == request.auth.uid &&
-                         (request.auth.uid in incoming().memberUids || isAdmin()) &&
-                         (request.auth.uid in get(/databases/$(database)/documents/repair_jobs/$(jobId)).data.memberUids || isAdmin());
+                         (request.auth.uid in incoming().memberUids || isAdmin() || isManager()) &&
+                         (request.auth.uid in get(/databases/$(database)/documents/repair_jobs/$(jobId)).data.memberUids || isAdmin() || isManager());
         allow update: if isSignedIn() && isValidId(jobId) && isValidId(messageId) &&
                          isValidMessage(incoming()) &&
-                         (request.auth.uid in existing().memberUids || isAdmin()) &&
+                         (request.auth.uid in existing().memberUids || isAdmin() || isManager()) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['readBy']);
         allow delete: if isSignedIn() && isValidId(jobId) && (isAdmin() || isManager());
       }
@@ -1345,8 +1495,8 @@ service cloud.firestore {
                          isValidRepairPhoto(incoming()) &&
                          incoming().jobId == jobId &&
                          incoming().uploaderId == request.auth.uid &&
-                         (request.auth.uid in incoming().memberUids || isAdmin()) &&
-                         (request.auth.uid in getAfter(/databases/$(database)/documents/repair_jobs/$(jobId)).data.memberUids || isAdmin());
+                         (request.auth.uid in incoming().memberUids || isAdmin() || isManager()) &&
+                         (request.auth.uid in getAfter(/databases/$(database)/documents/repair_jobs/$(jobId)).data.memberUids || isAdmin() || isManager());
         allow delete: if isSignedIn() && isValidId(jobId) && (isAdmin() || isManager());
       }
     }
@@ -1397,12 +1547,22 @@ service cloud.firestore {
                            )
                          ) ||
                          (
-                           exists(/databases/$(database)/documents/repair_jobs/$(jobId)) &&
                            (
-                             get(/databases/$(database)/documents/repair_jobs/$(jobId)).data.technicianId == request.auth.uid ||
-                             get(/databases/$(database)/documents/repair_jobs/$(jobId)).data.customerId == request.auth.uid
-                           ) &&
-                           get(/databases/$(database)/documents/repair_jobs/$(jobId)).data.status in ['COMPLETED', 'CUSTOMER_CONFIRMED', 'CLOSED']
+                             existsAfter(/databases/$(database)/documents/repair_jobs/$(jobId)) &&
+                             (
+                               getAfter(/databases/$(database)/documents/repair_jobs/$(jobId)).data.technicianId == request.auth.uid ||
+                               getAfter(/databases/$(database)/documents/repair_jobs/$(jobId)).data.customerId == request.auth.uid
+                             ) &&
+                             getAfter(/databases/$(database)/documents/repair_jobs/$(jobId)).data.status in ['COMPLETED', 'CUSTOMER_CONFIRMED', 'CLOSED']
+                           ) ||
+                           (
+                             exists(/databases/$(database)/documents/repair_jobs/$(jobId)) &&
+                             (
+                               get(/databases/$(database)/documents/repair_jobs/$(jobId)).data.technicianId == request.auth.uid ||
+                               get(/databases/$(database)/documents/repair_jobs/$(jobId)).data.customerId == request.auth.uid
+                             ) &&
+                             get(/databases/$(database)/documents/repair_jobs/$(jobId)).data.status in ['COMPLETED', 'CUSTOMER_CONFIRMED', 'CLOSED']
+                           )
                          )
                        );
       allow update: if (isAdmin() || isManager()) && isValidId(jobId) &&
@@ -1514,7 +1674,8 @@ service cloud.firestore {
                        incoming().actorId == request.auth.uid &&
                        (incoming().actorRole != 'ADMIN' || isAdmin()) &&
                        (incoming().actorRole != 'CO_ADMIN' || isAdmin()) &&
-                       (incoming().actorRole != 'MANAGER' || isAnyManager() || isAdmin());
+                       (incoming().actorRole != 'MANAGER' || isAnyManager() || isAdmin()) &&
+                       (incoming().actorRole != 'PARTNER_COLLECTOR' || isPartnerCollector() || isAdmin());
     }
 
     match /conversations/{convId} {
@@ -1659,13 +1820,13 @@ service cloud.firestore {
     match /departments/{deptId} {
       allow get, list: if isSignedIn();
       allow create: if isSignedIn() && isValidId(deptId) &&
-                       (isAdmin() || isManager()) &&
+                       isAdmin() &&
                        isValidDepartment(incoming());
       allow update: if isSignedIn() && isValidId(deptId) &&
-                       (isAdmin() || isManager()) &&
+                       isAdmin() &&
                        isValidDepartment(incoming()) &&
                        incoming().createdAt == existing().createdAt;
-      allow delete: if isSignedIn() && isValidId(deptId) && (isAdmin() || isManager());
+      allow delete: if isSignedIn() && isValidId(deptId) && isAdmin();
     }
 
     match /affiliate_profiles/{code} {
@@ -1787,29 +1948,35 @@ service cloud.firestore {
     match /partner_departments/{deptId} {
       allow get, list: if isSignedIn();
       allow create: if isSignedIn() && isValidId(deptId) &&
-                       (isAdmin() || isAnyManager()) &&
+                       isAdmin() &&
                        incoming().keys().hasAll(['name', 'managerEmails', 'active', 'updatedBy', 'createdAt', 'updatedAt']) &&
                        incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
                        incoming().managerEmails is list &&
+                       (!('coverageAreas' in incoming()) || incoming().coverageAreas is list) &&
+                       (!('branchId' in incoming()) || incoming().branchId is string) &&
+                       (!('branchName' in incoming()) || incoming().branchName is string) &&
                        incoming().active is bool &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt);
       allow update: if isSignedIn() && isValidId(deptId) &&
-                       (isAdmin() || isAnyManager()) &&
+                       isAdmin() &&
+                       (!('coverageAreas' in incoming()) || incoming().coverageAreas is list) &&
+                       (!('branchId' in incoming()) || incoming().branchId is string) &&
+                       (!('branchName' in incoming()) || incoming().branchName is string) &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt);
-      allow delete: if isSignedIn() && isValidId(deptId) && (isAdmin() || isAnyManager());
+      allow delete: if isSignedIn() && isValidId(deptId) && isAdmin();
     }
 
     match /pisowifi_partners/{partnerId} {
       allow get: if isSignedIn() && isValidId(partnerId) &&
-                    (existing().customerUid == request.auth.uid || isAdmin() || isAnyManager());
+                    (existing().customerUid == request.auth.uid || isAdmin() || isPartnerManager() || isPartnerCollector());
       allow list: if isSignedIn() &&
-                    (resource.data.customerUid == request.auth.uid || isAdmin() || isAnyManager());
+                    (resource.data.customerUid == request.auth.uid || isAdmin() || isPartnerManager() || isPartnerCollector());
       allow create: if isSignedIn() && isValidId(partnerId) &&
                        (
                          isAdmin() ||
-                         isManagerInPartnerDept(incoming().get('departmentId', '')) ||
+                         isPartnerManagerForPartnerData(incoming()) ||
                          (
                            partnerId == request.auth.uid &&
                            incoming().customerUid == request.auth.uid &&
@@ -1830,63 +1997,209 @@ service cloud.firestore {
                        isValidTimestamp(incoming().updatedAt) &&
                        (
                          isAdmin() ||
-                         isManagerInPartnerDept(existing().get('departmentId', '')) ||
+                         (
+                           isPartnerManagerForPartnerData(existing()) &&
+                           incoming().get('assignedManagerEmail', '') == existing().get('assignedManagerEmail', '') &&
+                           incoming().get('branchId', '') == existing().get('branchId', '') &&
+                           incoming().get('departmentId', '') == existing().get('departmentId', '')
+                         ) ||
+                         (
+                           isPartnerCollector() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'totalSalesCentavos', 'totalShareCentavos', 'totalEarnedShareCentavos',
+                             'liabilityBalanceCentavos', 'tier', 'highRiskStatus',
+                             'lastShareAmountCentavos', 'lastSharePercent', 'lastShareDateMillis',
+                             'lastCollectionAtMillis', 'updatedAt'
+                           ]) &&
+                           incoming().get('totalSalesCentavos', 0) >= existing().get('totalSalesCentavos', 0)
+                         ) ||
                          (
                            existing().customerUid == request.auth.uid &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'agreementAccepted', 'agreementAcceptedAtMillis', 'agreementVersion', 'machineSerials', 'qrMachines', 'updatedAt'
+                             'agreementAccepted', 'agreementAcceptedAtMillis', 'agreementVersion',
+                             'machineSerials', 'qrMachines', 'customerHistoryResetAtMillis', 'updatedAt'
                            ])
                          )
                        );
-      allow delete: if isSignedIn() && isValidId(partnerId) && (isAdmin() || isAnyManager());
+      allow delete: if isSignedIn() && isValidId(partnerId) && (isAdmin() || isPartnerManagerForPartnerData(existing()));
     }
 
     match /partner_sales_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) &&
-                    (existing().customerUid == request.auth.uid || isAdmin() || isAnyManager());
+                    (existing().customerUid == request.auth.uid || isAdmin() || isPartnerManager() || isPartnerCollector());
       allow list: if isSignedIn() &&
-                    (resource.data.customerUid == request.auth.uid || isAdmin() || isAnyManager());
+                    (resource.data.customerUid == request.auth.uid || isAdmin() || isPartnerManager() || isPartnerCollector());
       allow create: if isSignedIn() && isValidId(logId) &&
-                       (isAdmin() || isManagerInPartnerDept(incoming().get('departmentId', ''))) &&
+                       (isAdmin() || isPartnerManagerForSubRecord(incoming()) || isPartnerCollector()) &&
                        incoming().keys().hasAll(['partnerId', 'customerUid', 'grossSalesCentavos', 'shareEarnedCentavos', 'createdAt']) &&
                        incoming().grossSalesCentavos is int && incoming().grossSalesCentavos >= 0 &&
+                       incoming().get('billsCentavos', 0) is int && incoming().get('billsCentavos', 0) >= 0 &&
+                       incoming().get('shareEarnedCentavos', 0) is int && incoming().get('shareEarnedCentavos', 0) >= 0 &&
                        isValidTimestamp(incoming().createdAt);
-      allow delete: if isAdmin() && isValidId(logId);
+      allow delete: if isSignedIn() && isValidId(logId) &&
+                       (isAdmin() || isPartnerManagerForSubRecord(existing()) || existing().customerUid == request.auth.uid);
     }
 
     match /partner_payouts/{payoutId} {
       allow get: if isSignedIn() && isValidId(payoutId) &&
-                    (existing().customerUid == request.auth.uid || isAdmin() || isAnyManager());
+                    (existing().customerUid == request.auth.uid || isAdmin() || isPartnerManager() || isPartnerCollector());
       allow list: if isSignedIn() &&
-                    (resource.data.customerUid == request.auth.uid || isAdmin() || isAnyManager());
+                    (resource.data.customerUid == request.auth.uid || isAdmin() || isPartnerManager() || isPartnerCollector());
       allow create: if isSignedIn() && isValidId(payoutId) &&
-                       (isAdmin() || isManagerInPartnerDept(incoming().get('departmentId', ''))) &&
+                       (isAdmin() || isPartnerManagerForSubRecord(incoming())) &&
                        incoming().keys().hasAll(['partnerId', 'customerUid', 'amountCentavos', 'status', 'createdAt', 'updatedAt']) &&
                        incoming().amountCentavos is int && incoming().amountCentavos > 0 &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt);
       allow update: if isSignedIn() && isValidId(payoutId) &&
-                       (isAdmin() || isManagerInPartnerDept(existing().get('departmentId', ''))) &&
+                       (isAdmin() || isPartnerManagerForSubRecord(existing())) &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt);
-      allow delete: if isAdmin() && isValidId(payoutId);
+      allow delete: if isSignedIn() && isValidId(payoutId) &&
+                       (isAdmin() || isPartnerManagerForSubRecord(existing()) || existing().customerUid == request.auth.uid);
+    }
+
+    match /partner_collector_slots/{slotKey} {
+      allow get, list: if isSignedIn() &&
+                          (isAdmin() || isAnyManager() || isPartnerCollector());
+      allow create: if isSignedIn() && isValidId(slotKey) &&
+                       (
+                         isAdmin() ||
+                         (hasVerifiedEmail() && isPartnerManager() && incoming().managerEmail.lower() == request.auth.token.email.lower())
+                       ) &&
+                       incoming().keys().hasAll(['managerEmail', 'slotNumber', 'collectorEmail', 'collectorId', 'updatedAt']) &&
+                       incoming().slotNumber is int && incoming().slotNumber in [1, 2] &&
+                       incoming().managerEmail is string && incoming().managerEmail.size() >= 3 &&
+                       incoming().collectorEmail is string && incoming().collectorEmail.size() >= 3 &&
+                       slotKey == incoming().managerEmail.lower().replace('[^a-z0-9_-]', '_') + '_slot_' + string(incoming().slotNumber) &&
+                       isValidTimestamp(incoming().updatedAt);
+      allow update: if isSignedIn() && isValidId(slotKey) &&
+                       (
+                         isAdmin() ||
+                         (hasVerifiedEmail() && isPartnerManager() && existing().managerEmail.lower() == request.auth.token.email.lower())
+                       ) &&
+                       incoming().managerEmail.lower() == existing().managerEmail.lower() &&
+                       incoming().slotNumber == existing().slotNumber &&
+                       existing().collectorEmail.lower() == incoming().collectorEmail.lower() &&
+                       isValidTimestamp(incoming().updatedAt);
+      allow delete: if isSignedIn() && isValidId(slotKey) &&
+                       (
+                         isAdmin() ||
+                         (hasVerifiedEmail() && isPartnerManager() && existing().managerEmail.lower() == request.auth.token.email.lower())
+                       );
+    }
+
+    match /partner_collectors/{collectorId} {
+      allow get: if isSignedIn() && isValidId(collectorId) &&
+                    (isAdmin() || isAnyManager() ||
+                     (hasVerifiedEmail() && (normalizedAuthEmail() == collectorId || existing().collectorEmail.lower() == request.auth.token.email.lower())));
+      allow list: if isSignedIn() &&
+                     (isAdmin() || isAnyManager() ||
+                      (hasVerifiedEmail() && resource.data.collectorEmail.lower() == request.auth.token.email.lower()));
+      allow create: if isSignedIn() && isValidId(collectorId) &&
+                       isValidPartnerCollector(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           hasVerifiedEmail() &&
+                           isPartnerManager() &&
+                           incoming().managerEmail.lower() == request.auth.token.email.lower() &&
+                           incoming().status == 'PENDING'
+                         )
+                       ) &&
+                       existsAfter(collectorSlotDocPath(incoming().managerEmail, incoming().slotNumber)) &&
+                       getAfter(collectorSlotDocPath(incoming().managerEmail, incoming().slotNumber)).data.collectorEmail.lower() == incoming().collectorEmail.lower();
+      allow update: if isSignedIn() && isValidId(collectorId) &&
+                       isValidPartnerCollector(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().managerEmail.lower() == existing().managerEmail.lower() &&
+                       incoming().slotNumber == existing().slotNumber &&
+                       (
+                         isAdmin() ||
+                         (
+                           hasVerifiedEmail() &&
+                           isPartnerManager() &&
+                           existing().managerEmail.lower() == request.auth.token.email.lower() &&
+                           (
+                             incoming().status == existing().status ||
+                             (existing().status == 'ACTIVE' && incoming().status == 'SUSPENDED') ||
+                             (existing().status in ['PENDING', 'SUSPENDED', 'REJECTED'] && incoming().status == 'PENDING')
+                           )
+                         ) ||
+                         (
+                           hasVerifiedEmail() &&
+                           normalizedAuthEmail() == collectorId &&
+                           existing().status == 'ACTIVE' &&
+                           incoming().status == existing().status &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'displayName', 'phone', 'updatedAt'])
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(collectorId) &&
+                       (
+                         isAdmin() ||
+                         (hasVerifiedEmail() && isPartnerManager() && existing().managerEmail.lower() == request.auth.token.email.lower())
+                       );
+    }
+
+    match /partner_collections/{collectionId} {
+      allow get: if isSignedIn() && isValidId(collectionId) &&
+                    (existing().customerUid == request.auth.uid || isAdmin() || isPartnerManager() ||
+                     (hasVerifiedEmail() && isPartnerCollector() &&
+                      (existing().collectorEmail.lower() == request.auth.token.email.lower() ||
+                       existing().managerEmail.lower() == get(collectorDocPath()).data.managerEmail.lower())));
+      allow list: if isSignedIn() &&
+                    (resource.data.customerUid == request.auth.uid || isAdmin() || isPartnerManager() ||
+                     (hasVerifiedEmail() && isPartnerCollector() &&
+                      (resource.data.collectorEmail.lower() == request.auth.token.email.lower() ||
+                       resource.data.managerEmail.lower() == get(collectorDocPath()).data.managerEmail.lower())));
+      allow create: if isSignedIn() && isValidId(collectionId) &&
+                       isValidPartnerCollection(incoming()) &&
+                       (
+                         isAdmin() ||
+                         isPartnerManagerForSubRecord(incoming()) ||
+                         (
+                           hasVerifiedEmail() &&
+                           isPartnerCollector() &&
+                           incoming().collectorEmail.lower() == request.auth.token.email.lower() &&
+                           incoming().managerEmail.lower() == get(collectorDocPath()).data.managerEmail.lower()
+                         )
+                       );
+      allow update: if isSignedIn() && isValidId(collectionId) &&
+                       isValidPartnerCollection(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().partnerId == existing().partnerId &&
+                       incoming().customerUid == existing().customerUid &&
+                       (
+                         isAdmin() ||
+                         isPartnerManagerForSubRecord(existing()) ||
+                         (
+                           hasVerifiedEmail() &&
+                           isPartnerCollector() &&
+                           (
+                             existing().collectorEmail.lower() == request.auth.token.email.lower() ||
+                             existing().managerEmail.lower() == get(collectorDocPath()).data.managerEmail.lower()
+                           )
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(collectionId) &&
+                       (isAdmin() || isPartnerManagerForSubRecord(existing()) || existing().customerUid == request.auth.uid);
     }
 
     match /partner_documents/{docId} {
       allow get: if isSignedIn() && isValidId(docId) &&
-                    (existing().customerUid == request.auth.uid || isAdmin() || isAnyManager());
+                    (existing().customerUid == request.auth.uid || isAdmin() || isPartnerManager());
       allow list: if isSignedIn() &&
-                    (resource.data.customerUid == request.auth.uid || isAdmin() || isAnyManager());
+                    (resource.data.customerUid == request.auth.uid || isAdmin() || isPartnerManager());
       allow create: if isSignedIn() && isValidId(docId) &&
                        incoming().keys().hasAll(['partnerId', 'customerUid', 'docType', 'title', 'fileName', 'uploadedBy', 'createdAt']) &&
                        (
                          isAdmin() ||
-                         isManagerInPartnerDept(incoming().get('departmentId', '')) ||
+                         isPartnerManagerForSubRecord(incoming()) ||
                          incoming().customerUid == request.auth.uid
                        ) &&
                        isValidTimestamp(incoming().createdAt);
       allow delete: if isSignedIn() && isValidId(docId) &&
-                       (isAdmin() || isAnyManager() || existing().customerUid == request.auth.uid);
+                       (isAdmin() || isPartnerManagerForSubRecord(existing()) || existing().customerUid == request.auth.uid);
     }
 
     match /recurring_repairs/{recId} {
@@ -1910,14 +2223,16 @@ service cloud.firestore {
 
     match /branches/{branchId} {
       allow get, list: if true;
-      allow create: if isSignedIn() && isValidId(branchId) && (isAdmin() || isManager()) &&
+      allow create: if isSignedIn() && isValidId(branchId) && isAdmin() &&
                        incoming().keys().hasAll(['name', 'cityArea', 'active', 'createdAt', 'updatedAt']) &&
+                       (!('partnerManagerEmails' in incoming()) || incoming().partnerManagerEmails is list) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt);
-      allow update: if isSignedIn() && isValidId(branchId) && (isAdmin() || isManager()) &&
+      allow update: if isSignedIn() && isValidId(branchId) && isAdmin() &&
+                       (!('partnerManagerEmails' in incoming()) || incoming().partnerManagerEmails is list) &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt);
-      allow delete: if isSignedIn() && isValidId(branchId) && (isAdmin() || isManager());
+      allow delete: if isSignedIn() && isValidId(branchId) && isAdmin();
     }
 
     match /stage_surveys/{surveyId} {
@@ -1946,6 +2261,60 @@ service cloud.firestore {
                        get(/databases/$(database)/documents/product_orders/$(incoming().orderId)).data.status != 'CANCELLED' &&
                        isValidTimestamp(incoming().createdAt);
       allow delete: if isSignedIn() && isValidId(reviewId) && (existing().customerId == request.auth.uid || isAdmin());
+    }
+
+    match /visitor_sessions/{sessionId} {
+      allow get: if isValidId(sessionId) &&
+                    (isAdmin() || (isSignedIn() && existing().visitorUid == request.auth.uid));
+      allow list: if isAdmin();
+      allow create: if isValidId(sessionId) &&
+                       isValidVisitorSession(incoming()) &&
+                       incoming().sessionId == sessionId &&
+                       (
+                         (
+                           isSignedIn() &&
+                           incoming().visitorUid == request.auth.uid &&
+                           (incoming().visitorRole != 'ADMIN' || isAdmin()) &&
+                           (incoming().visitorRole != 'CO_ADMIN' || isAdmin()) &&
+                           (incoming().visitorRole != 'MANAGER' || isAnyManager() || isAdmin()) &&
+                           (incoming().visitorRole != 'PARTNER_COLLECTOR' || isPartnerCollector() || isAdmin())
+                         ) ||
+                         (
+                           !isSignedIn() &&
+                           incoming().visitorUid == '' &&
+                           incoming().visitorRole == 'GUEST' &&
+                           incoming().visitorName == 'Guest Visitor' &&
+                           incoming().platform == 'WEB'
+                         )
+                       );
+      allow update: if isValidId(sessionId) &&
+                       isValidVisitorSession(incoming()) &&
+                       incoming().sessionId == existing().sessionId &&
+                       incoming().platform == existing().platform &&
+                       incoming().startedAtMillis == existing().startedAtMillis &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           isSignedIn() &&
+                           (existing().visitorUid == request.auth.uid || existing().visitorUid == '') &&
+                           incoming().visitorUid == request.auth.uid &&
+                           (incoming().visitorRole != 'ADMIN' || isAdmin()) &&
+                           (incoming().visitorRole != 'CO_ADMIN' || isAdmin()) &&
+                           (incoming().visitorRole != 'MANAGER' || isAnyManager() || isAdmin()) &&
+                           (incoming().visitorRole != 'PARTNER_COLLECTOR' || isPartnerCollector() || isAdmin())
+                         ) ||
+                         (
+                           !isSignedIn() &&
+                           existing().visitorUid == '' &&
+                           incoming().visitorUid == '' &&
+                           incoming().visitorRole == 'GUEST' &&
+                           incoming().visitorName == 'Guest Visitor' &&
+                           incoming().platform == 'WEB'
+                         )
+                       );
+      allow delete: if isValidId(sessionId) &&
+                       (isAdmin() || (isSignedIn() && existing().visitorUid == request.auth.uid));
     }
   }
 }

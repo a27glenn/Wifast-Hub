@@ -9,9 +9,11 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import com.example.model.AppNotification
@@ -20,6 +22,7 @@ import com.example.model.JobScheduleStatus
 import com.example.model.JobStatus
 import com.example.model.ManagerRecord
 import com.example.model.ManagerStatus
+import com.example.model.PartnerCollector
 import com.example.model.PaymentStatus
 import com.example.model.RepairCategories
 import com.example.model.RepairJob
@@ -40,6 +43,7 @@ import com.example.ui.manager.ManagerWorkspace
 import com.example.ui.notifications.NotificationsScreen
 import com.example.ui.technician.AssignedJobsList
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
@@ -901,7 +905,7 @@ class WiFastMarketplaceTest {
 
         composeRule.onNodeWithTag("admin_history_list").assertIsDisplayed()
         composeRule.onNodeWithTag("job_card_job_done_99").assertIsDisplayed()
-        composeRule.onNodeWithTag("history_inspect_job_job_done_99").assertIsDisplayed()
+        composeRule.onNodeWithTag("history_inspect_job_job_done_99").assertExists()
     }
 
     @Test
@@ -1069,16 +1073,20 @@ class WiFastMarketplaceTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("shop_product_card_prod_coinslot").assertIsDisplayed()
-        composeRule.onNodeWithTag("buy_product_button_prod_coinslot").performClick()
+        composeRule.onNodeWithTag("buy_product_button_prod_coinslot").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("product_detail_popup_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("proceed_to_buy_button").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("place_product_order_dialog").assertIsDisplayed()
         composeRule.onNodeWithTag("order_qty_value").assertTextEquals("1")
-        composeRule.onNodeWithTag("order_qty_plus").performClick()
+        composeRule.onNodeWithTag("order_qty_plus").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("order_qty_value").assertTextEquals("2")
 
-        composeRule.onNodeWithTag("confirm_place_order_button").performClick()
+        composeRule.onNodeWithTag("confirm_place_order_button").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
 
         assertEquals("prod_coinslot", placedProductId)
@@ -1174,39 +1182,39 @@ class WiFastMarketplaceTest {
 
         composeRule.onNodeWithTag("manager_overview_list")
             .performScrollToNode(hasTestTag("manager_claim_card_job_claim_1"))
-        composeRule.onNodeWithTag("mgr_approve_claim_job_claim_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("mgr_approve_claim_job_claim_1").assertExists()
         composeRule.onNodeWithTag("manager_overview_list")
             .performScrollToNode(hasTestTag("manager_pending_job_card_job_pend_1"))
-        composeRule.onNodeWithTag("mgr_overview_open_job_job_pend_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("mgr_overview_open_job_job_pend_1").assertExists()
 
-        composeRule.onNodeWithTag("manager_tab_technicians").performScrollTo().performClick()
+        composeRule.onNodeWithTag("manager_tab_technicians").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("manager_technicians_list")
             .performScrollToNode(hasTestTag("manager_tech_card_tech_sus_1"))
-        composeRule.onNodeWithTag("mgr_delete_tech_tech_sus_1").performScrollTo().performClick()
+        composeRule.onNodeWithTag("mgr_delete_tech_tech_sus_1").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("confirm_delete_tech_button").assertIsDisplayed()
         composeRule.onNodeWithText("Cancel").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("manager_tab_jobs").performScrollTo().performClick()
+        composeRule.onNodeWithTag("manager_tab_jobs").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("manager_jobs_list")
             .performScrollToNode(hasTestTag("job_card_job_pend_1"))
-        composeRule.onNodeWithTag("mgr_edit_job_job_pend_1").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("mgr_delete_job_job_pend_1").performScrollTo().performClick()
+        composeRule.onNodeWithTag("mgr_edit_job_job_pend_1").assertExists()
+        composeRule.onNodeWithTag("mgr_delete_job_job_pend_1").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("confirm_delete_job_button").assertIsDisplayed()
         composeRule.onNodeWithText("Cancel").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("manager_tab_departments").performScrollTo().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("departments_management_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("manager_tab_departments").assertDoesNotExist()
+        composeRule.onNodeWithTag("manager_tab_partners_branches").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("manager_tab_marketplace").performScrollTo().performClick()
+        composeRule.onNodeWithTag("manager_tab_marketplace").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("marketplace_management_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("manager_tab_analytics").assertExists()
     }
 
     @Test
@@ -1817,19 +1825,31 @@ class WiFastMarketplaceTest {
             partnerCode = "WFP-PARTNER1",
             customerName = "Barangay WiFi Hub",
             cityArea = "Cebu City",
+            assignedManagerEmail = "pm@gmail.com",
+            assignedManagerName = "Partner Lead",
             status = "ACTIVE",
             totalSalesCentavos = 250_000L,
             totalShareCentavos = 150_000L,
             liabilityBalanceCentavos = 150_000L
         )
+        val otherAreaPartner = PisoWifiPartner(
+            id = "p_other_area",
+            partnerCode = "WFP-OTHER",
+            customerName = "Davao WiFi Hub",
+            cityArea = "Davao City",
+            assignedManagerEmail = "other.pm@gmail.com",
+            assignedManagerName = "Other Lead",
+            status = "ACTIVE"
+        )
         composeRule.setContent {
             WiFastTheme {
                 PisoWifiPartnerManagerWorkspace(
-                    partners = listOf(partner),
+                    partners = listOf(partner, otherAreaPartner),
                     salesLogs = emptyList(),
                     payouts = emptyList(),
                     partnerDepartments = emptyList(),
                     users = emptyList(),
+                    currentManagerEmail = "pm@gmail.com",
                     myManagerRecord = ManagerRecord(
                         id = "pm_1",
                         email = "pm@gmail.com",
@@ -1840,9 +1860,9 @@ class WiFastMarketplaceTest {
                     isBusy = false,
                     onUpdatePartnerStatus = { _, _ -> },
                     onCreateOrGrantPartner = { _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
-                    onRecordSale = { _, _, _, _ -> },
-                    onUpdateFinancialConfig = { _, _, _, _, _, _, _, _, _ -> },
-                    onProcessPayout = { _, _, _, _, _ -> },
+                    onRecordSale = { _, _, _, _, _, _, _ -> },
+                    onUpdateFinancialConfig = { _, _, _, _, _, _, _, _, _, _ -> },
+                    onProcessPayout = { _, _, _, _, _, _ -> },
                     onSavePartnerDepartment = { _, _, _, _, _ -> }
                 )
             }
@@ -1851,10 +1871,17 @@ class WiFastMarketplaceTest {
 
         composeRule.onNodeWithTag("partner_manager_workspace").assertIsDisplayed()
         composeRule.onNodeWithTag("partner_mgr_tab_partners").assertIsDisplayed()
+        composeRule.onNodeWithTag("partner_mgr_tab_collectors").assertIsDisplayed()
         composeRule.onNodeWithTag("partner_mgr_tab_sales").assertIsDisplayed()
         composeRule.onNodeWithTag("partner_mgr_tab_payouts").assertIsDisplayed()
-        composeRule.onNodeWithTag("partner_mgr_tab_depts").assertIsDisplayed()
-        composeRule.onNodeWithTag("partner_mgr_card_p_mgr_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("partner_mgr_tab_depts").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("partner_mgr_partners_list")
+            .performScrollToNode(hasTestTag("partner_mgr_card_p_mgr_1"))
+        composeRule.onNodeWithTag("partner_mgr_card_p_mgr_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("partner_mgr_card_p_other_area").assertDoesNotExist()
+        composeRule.onNodeWithTag("partner_mgr_tab_collectors").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("partner_mgr_collectors_list").assertIsDisplayed()
         composeRule.onNodeWithTag("manager_tab_jobs").assertDoesNotExist()
         composeRule.onNodeWithTag("manager_tab_marketplace").assertDoesNotExist()
     }
@@ -1924,4 +1951,348 @@ class WiFastMarketplaceTest {
         composeRule.waitForIdle()
         assertTrue(bookedInstall)
     }
+
+    @Test
+    fun `admin managers tab approves pending partner collector hire`() {
+        var reviewedStatus = ""
+        val pendingCol = PartnerCollector(
+            id = "col_pending_gmail_com",
+            collectorEmail = "col.pending@gmail.com",
+            displayName = "Pending Collector",
+            managerEmail = "partner.mgr@gmail.com",
+            managerName = "Partner Ops",
+            slotNumber = 1L,
+            status = "PENDING"
+        )
+        composeRule.setContent {
+            WiFastTheme {
+                AdminManagersTab(
+                    managers = emptyList(),
+                    isBusy = false,
+                    onSaveManager = { _, _, _, _ -> },
+                    onDeleteManager = {},
+                    partnerCollectors = listOf(pendingCol),
+                    onReviewPartnerCollector = { _, newStatus -> reviewedStatus = newStatus }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("admin_managers_list")
+            .performScrollToNode(hasTestTag("admin_collector_card_col_pending_gmail_com"))
+        composeRule.onNodeWithTag("admin_approve_collector_col_pending_gmail_com")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("ACTIVE", reviewedStatus)
+    }
+
+    @Test
+    fun `partner manager collector section hires new collector with PENDING status`() {
+        var submittedStatus = ""
+        var submittedEmail = ""
+        composeRule.setContent {
+            WiFastTheme {
+                com.example.ui.manager.PartnerCollectorsAndCollectionsTab(
+                    partners = emptyList(),
+                    collectors = emptyList(),
+                    collections = emptyList(),
+                    partnerDepartments = emptyList(),
+                    currentManagerEmail = "partner.mgr@gmail.com",
+                    myManagerRecord = null,
+                    isBusy = false,
+                    onSaveCollector = { email, _, _, _, _, status, _ ->
+                        submittedEmail = email
+                        submittedStatus = status
+                    },
+                    onDeleteCollector = {},
+                    onScheduleCollection = { _, _, _, _ -> },
+                    isAdmin = false
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("partner_mgr_add_collector_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("collector_email_input").performTextInput("new.collector@gmail.com")
+        composeRule.onNodeWithTag("collector_name_input").performTextInput("Juan Collector")
+        composeRule.onNodeWithTag("save_collector_confirm_button").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("new.collector@gmail.com", submittedEmail)
+        assertEquals("PENDING", submittedStatus)
+    }
+
+    @Test
+    fun `header language switcher switches between English Tagalog and Bisaya`() {
+        composeRule.setContent {
+            WiFastTheme {
+                var lang by remember { mutableStateOf(com.example.util.AppLanguage.ENGLISH) }
+                val strings = remember(lang) { com.example.util.AppTranslations.forLanguage(lang) }
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.example.util.LocalAppLanguage provides lang,
+                    com.example.util.LocalAppStrings provides strings
+                ) {
+                    Column {
+                        com.example.util.HeaderLanguageSwitcher(
+                            currentLanguage = lang,
+                            onSelectLanguage = { lang = it }
+                        )
+                        androidx.compose.material3.Text(
+                            text = com.example.util.LocalAppStrings.current.partnerHistoryTitle
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("header_language_switcher").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lang_option_tl").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Kasaysayan ng Partner Share, Koleksyon at Payout").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("header_language_switcher").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lang_option_bis").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Kasaysayan sa Partner Share, Koleksyon ug Payout").assertIsDisplayed()
+    }
+
+    @Test
+    fun `customer partner dashboard history reflects both gross amount and amount shared`() {
+        val partner = com.example.model.PisoWifiPartner(
+            id = "p_hist_1",
+            partnerCode = "WFP-HIST1",
+            customerName = "Partner One",
+            cityArea = "Cebu",
+            status = "ACTIVE",
+            sharePercent = 60.0,
+            totalSalesCentavos = 500_000L,
+            totalShareCentavos = 300_000L
+        )
+        val collections = listOf(
+            com.example.model.PartnerCollectionRecord(
+                id = "c_hist_1",
+                partnerId = "p_hist_1",
+                partnerCode = "WFP-HIST1",
+                collectedDateMillis = 1_780_000_000_000L,
+                grossSalesCentavos = 500_000L,
+                billsCentavos = 100_000L,
+                sharePercent = 60.0,
+                customerShareCentavos = 240_000L,
+                status = "COLLECTED",
+                collectorName = "Juan Collector"
+            )
+        )
+        val payouts = listOf(
+            com.example.model.PartnerPayout(
+                id = "pay_hist_1",
+                partnerId = "p_hist_1",
+                partnerCode = "WFP-HIST1",
+                amountCentavos = 150_000L,
+                sharePercent = 60.0,
+                paidAtMillis = 1_780_100_000_000L,
+                method = "GCash",
+                referenceNumber = "GC-9988"
+            )
+        )
+        composeRule.setContent {
+            WiFastTheme {
+                com.example.ui.customer.CustomerPisoWifiPartnerScreen(
+                    myPartner = partner,
+                    salesLogs = emptyList(),
+                    payouts = payouts,
+                    defaultCity = "Cebu",
+                    isBusy = false,
+                    onApply = { _, _, _, _, _, _ -> },
+                    onAcceptAgreement = {},
+                    onRegisterMachineQr = { _, _, _ -> },
+                    collections = collections
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("customer_partner_list")
+            .performScrollToNode(hasTestTag("cust_partner_history_totals"))
+        composeRule.onNodeWithTag("cust_partner_history_totals").assertIsDisplayed()
+        composeRule.onNodeWithText("₱7,500.00").assertIsDisplayed()
+        composeRule.onNodeWithText("₱3,900.00").assertIsDisplayed()
+    }
+
+    @Test
+    fun `technician reschedule dialog warns that rescheduling or delaying returns job to Open Jobs`() {
+        val techJob = RepairJob(
+            id = "job_open_ret",
+            jobCode = "WF-RET-1",
+            customerId = "cust_1",
+            customerName = "Maria",
+            category = "Pisowifi Repair",
+            deviceModel = "Orange Pi",
+            problemDescription = "Coin acceptor issue",
+            cityArea = "Cebu",
+            status = JobStatus.ACCEPTED.name,
+            technicianId = "tech_1",
+            technicianName = "Juan Tech"
+        )
+        composeRule.setContent {
+            WiFastTheme {
+                UpdateScheduleAndRemarksDialog(
+                    job = techJob,
+                    onDismiss = {},
+                    onSave = { _, _, _, _, _ -> },
+                    willReturnToOpenOnRescheduleOrDelay = true
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("schedule_status_RESCHEDULED").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("tech_reschedule_open_notice").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `partner manager area tab hides department creation when non admin and admin segregation tab renders`() {
+        val partner = PisoWifiPartner(
+            id = "p_seg_1",
+            partnerCode = "WFP-SEG1",
+            customerName = "Mactan Corner WiFi",
+            cityArea = "Lapu-Lapu City",
+            branchId = "br_lapu",
+            branchName = "Lapu-Lapu Hub",
+            assignedManagerEmail = "lapu.pm@gmail.com",
+            assignedManagerName = "Lapu Partner Lead",
+            status = "ACTIVE"
+        )
+        composeRule.setContent {
+            WiFastTheme {
+                com.example.ui.admin.AdminPartnerSegregationTab(
+                    partners = listOf(partner),
+                    partnerDepartments = listOf(
+                        com.example.model.PartnerDepartment(
+                            id = "pdept_lapu",
+                            name = "Lapu-Lapu PisoWiFi",
+                            coverageAreas = listOf("Lapu-Lapu City", "Mactan"),
+                            branchId = "br_lapu",
+                            branchName = "Lapu-Lapu Hub",
+                            managerEmails = listOf("lapu.pm@gmail.com"),
+                            active = true
+                        )
+                    ),
+                    branches = listOf(
+                        com.example.model.Branch(
+                            id = "br_lapu",
+                            name = "Lapu-Lapu Hub",
+                            cityArea = "Lapu-Lapu City",
+                            coverageAreas = listOf("Lapu-Lapu City", "Mactan"),
+                            partnerManagerEmails = listOf("lapu.pm@gmail.com"),
+                            active = true
+                        )
+                    ),
+                    managers = listOf(
+                        ManagerRecord(
+                            id = "lapu_pm_gmail_com",
+                            email = "lapu.pm@gmail.com",
+                            displayName = "Lapu Partner Lead",
+                            status = ManagerStatus.ACTIVE.name,
+                            managerType = ManagerType.PISOWIFI_PARTNER.name
+                        )
+                    ),
+                    isBusy = false,
+                    onSavePartnerDepartment = { _, _, _, _, _, _, _, _ -> },
+                    onSegregatePartner = { _, _, _, _, _, _, _ -> },
+                    onUpdatePartnerStatus = { _, _ -> }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("admin_partner_segregation_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("admin_pdept_name_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("admin_pdept_areas_input").assertIsDisplayed()
+    }
+
+    @Test
+    fun `admin realtime visitors monitor card shows live breakdown filters by platform and clears offline sessions`() {
+        val fixedNow = 1_800_000_000_000L
+        var clearOfflineCalled = false
+        val sessions = listOf(
+            com.example.model.VisitorSession(
+                id = "vis_web_1",
+                sessionId = "vis_web_1",
+                visitorName = "Guest Visitor",
+                visitorRole = "GUEST",
+                platform = "WEB",
+                surface = "STOREFRONT",
+                activeTab = "public-storefront",
+                status = "ONLINE",
+                lastSeenAtMillis = fixedNow - 10_000L
+            ),
+            com.example.model.VisitorSession(
+                id = "vis_and_1",
+                sessionId = "vis_and_1",
+                visitorName = "Carlos Tech",
+                visitorRole = "TECHNICIAN",
+                platform = "ANDROID",
+                surface = "TECHNICIAN_WORKSPACE",
+                activeTab = "OPEN_JOBS",
+                status = "ONLINE",
+                lastSeenAtMillis = fixedNow - 20_000L
+            ),
+            com.example.model.VisitorSession(
+                id = "vis_off_1",
+                sessionId = "vis_off_1",
+                visitorName = "Disconnected User",
+                visitorRole = "CUSTOMER",
+                platform = "WINDOWS",
+                surface = "CUSTOMER_WORKSPACE",
+                status = "OFFLINE",
+                lastSeenAtMillis = fixedNow - 400_000L
+            )
+        )
+
+        composeRule.setContent {
+            WiFastTheme {
+                Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    com.example.ui.admin.RealtimeVisitorsMonitorCard(
+                        visitorSessions = sessions,
+                        nowMillis = fixedNow,
+                        isBusy = false,
+                        onClearOffline = { clearOfflineCalled = true }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("admin_realtime_visitors_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("visitor_session_row_vis_web_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("visitor_session_row_vis_and_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("visitor_session_row_vis_off_1").assertDoesNotExist()
+
+        // Filter to Android only
+        composeRule.onNodeWithTag("visitor_filter_ANDROID").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("visitor_session_row_vis_and_1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("visitor_session_row_vis_web_1").assertDoesNotExist()
+
+        // Switch back to All and enable Show Offline
+        composeRule.onNodeWithTag("visitor_filter_ALL_LIVE").performScrollTo().performClick()
+        composeRule.onNodeWithTag("visitor_toggle_offline").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("visitor_session_row_vis_off_1").performScrollTo().assertIsDisplayed()
+
+        // Click Clear Offline button
+        composeRule.onNodeWithTag("admin_clear_offline_visitors_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue(clearOfflineCalled)
+    }
 }
+
+

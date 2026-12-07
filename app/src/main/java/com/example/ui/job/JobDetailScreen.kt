@@ -277,6 +277,8 @@ fun JobDetailScreen(
     if (showScheduleRemarksDialog && job != null) {
         UpdateScheduleAndRemarksDialog(
             job = job,
+            willReturnToOpenOnRescheduleOrDelay = workspaceMode == WorkspaceMode.TECHNICIAN &&
+                job.technicianId == viewModel.currentUserId,
             onDismiss = { showScheduleRemarksDialog = false },
             onSave = { scheduleStatus, dateMillis, scheduleText, rescheduledByCustomer, remarks ->
                 viewModel.updateJobScheduleAndRemarksForActiveRole(
@@ -700,6 +702,21 @@ private fun JobOverviewAndQuotationsTab(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
+                        if (isAdmin && WorkflowEngine.canAdminApproveJob(job)) {
+                            Button(
+                                onClick = { viewModel.adminApproveJobRequest(job) },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = WiFastEmerald),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("job_detail_admin_approve_button")
+                            ) {
+                                Icon(Icons.Filled.ThumbUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Approve Job Request")
+                            }
+                        }
                         OutlinedButton(
                             onClick = onOpenScheduleRemarksDialog,
                             enabled = !isBusy,
@@ -751,9 +768,9 @@ private fun JobOverviewAndQuotationsTab(
                                 Text("Confirm Repair Completed")
                             }
                         }
-                        if (job.quotedTotalCentavos > 0L && currentStatus in listOf(
-                                JobStatus.APPROVED, JobStatus.IN_PROGRESS, JobStatus.AWAITING_PARTS,
-                                JobStatus.COMPLETED, JobStatus.CUSTOMER_CONFIRMED
+                        if (job.quotedTotalCentavos > 0L && currentStatus !in listOf(
+                                JobStatus.CLOSED,
+                                JobStatus.CANCELLED
                             ) && job.paymentStatus != PaymentStatus.VERIFIED.name
                         ) {
                             OutlinedButton(
@@ -824,12 +841,9 @@ private fun JobOverviewAndQuotationsTab(
             job.quotedTotalCentavos > 0L &&
             (job.quotedTotalCentavos - job.paidAmountCentavos) > 0L &&
             job.paymentStatus != PaymentStatus.VERIFIED.name &&
-            currentStatus in listOf(
-                JobStatus.APPROVED,
-                JobStatus.IN_PROGRESS,
-                JobStatus.AWAITING_PARTS,
-                JobStatus.COMPLETED,
-                JobStatus.CUSTOMER_CONFIRMED
+            currentStatus !in listOf(
+                JobStatus.CLOSED,
+                JobStatus.CANCELLED
             )
         if (job.quotedTotalCentavos > 0L || canEditInvoice) {
             item {
@@ -858,9 +872,27 @@ private fun JobOverviewAndQuotationsTab(
                 )
             }
         } else {
+            val hasApprovedQuote = quotations.any {
+                QuotationStatus.fromRaw(it.approvalStatus) == QuotationStatus.APPROVED
+            }
+            val jobAlreadyApproved = currentStatus in listOf(
+                JobStatus.APPROVED,
+                JobStatus.IN_PROGRESS,
+                JobStatus.AWAITING_PARTS,
+                JobStatus.COMPLETED,
+                JobStatus.CUSTOMER_CONFIRMED,
+                JobStatus.CLOSED
+            )
             items(quotations, key = { it.id }) { q ->
                 val qStatus = QuotationStatus.fromRaw(q.approvalStatus)
-                val tone = when (qStatus) {
+                val effectiveStatus = if (
+                    qStatus == QuotationStatus.PENDING && (hasApprovedQuote || jobAlreadyApproved)
+                ) {
+                    QuotationStatus.SUPERSEDED
+                } else {
+                    qStatus
+                }
+                val tone = when (effectiveStatus) {
                     QuotationStatus.APPROVED -> BadgeTone.SUCCESS
                     QuotationStatus.REJECTED -> BadgeTone.DANGER
                     QuotationStatus.PENDING -> BadgeTone.WARNING
@@ -873,7 +905,7 @@ private fun JobOverviewAndQuotationsTab(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Quotation v${q.version}", style = MaterialTheme.typography.titleSmall)
-                            GenericStatusBadge(qStatus.label, tone)
+                            GenericStatusBadge(effectiveStatus.label, tone)
                         }
                         Text(
                             "Total: ${CurrencyFormatter.formatCentavos(q.totalCentavos)} (Labor ${CurrencyFormatter.formatCentavos(q.laborCentavos)} + Parts ${CurrencyFormatter.formatCentavos(q.partsCentavos)} + Travel ${CurrencyFormatter.formatCentavos(q.travelCentavos)})",
@@ -886,7 +918,10 @@ private fun JobOverviewAndQuotationsTab(
                         }
                         Text(CurrencyFormatter.formatDate(q.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-                        if (isJobCustomer && workspaceMode == WorkspaceMode.CUSTOMER && qStatus == QuotationStatus.PENDING) {
+                        if (isJobCustomer && workspaceMode == WorkspaceMode.CUSTOMER &&
+                            effectiveStatus == QuotationStatus.PENDING &&
+                            !hasApprovedQuote && !jobAlreadyApproved
+                        ) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
                                 Button(
                                     onClick = { viewModel.respondToQuotation(job, q, approve = true) },
@@ -1957,7 +1992,8 @@ fun TechnicianWorkflowActionsCard(
     onUpdateFieldTracking: ((FieldTrackingStatus, String) -> Unit)? = null
 ) {
     val currentStatus = JobStatus.fromRaw(job.status)
-    val nextTechStatuses = WorkflowEngine.allowedNextStatusesForTechnician(currentStatus)
+    val nextTechStatuses = WorkflowEngine.allowedNextStatusesForTechnician(currentStatus, job.paymentStatus)
+    val paymentRecorded = WorkflowEngine.hasCustomerRecordedPayment(job.paymentStatus)
     val isTerminal = currentStatus in listOf(JobStatus.COMPLETED, JobStatus.CUSTOMER_CONFIRMED, JobStatus.CLOSED, JobStatus.CANCELLED)
     val currentTracking = FieldTrackingStatus.fromRaw(job.fieldTrackingStatus)
     Card(
@@ -1966,6 +2002,21 @@ fun TechnicianWorkflowActionsCard(
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Technician Workflow Actions", style = MaterialTheme.typography.titleMedium)
+            if (paymentRecorded && !isTerminal) {
+                Surface(
+                    color = WiFastEmeraldContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("tech_payment_recorded_banner")
+                ) {
+                    Text(
+                        text = "Customer recorded ${job.paymentStatus} payment (${CurrencyFormatter.formatCentavos(job.paidAmountCentavos)}). You can mark this repair Completed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF065F46),
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
             if (!isTerminal && onUpdateFieldTracking != null) {
                 Text(
                     text = "Live Arrival Notification (Push to Customer): ${currentTracking.label}",
@@ -2111,7 +2162,8 @@ private val TECH_TIME_SLOTS = listOf(
 fun UpdateScheduleAndRemarksDialog(
     job: RepairJob,
     onDismiss: () -> Unit,
-    onSave: (JobScheduleStatus, Long, String, Boolean, String) -> Unit
+    onSave: (JobScheduleStatus, Long, String, Boolean, String) -> Unit,
+    willReturnToOpenOnRescheduleOrDelay: Boolean = false
 ) {
     val initialDate = remember(job.preferredDateMillis) {
         if (job.preferredDateMillis > 0L) job.preferredDateMillis else System.currentTimeMillis()
@@ -2251,6 +2303,22 @@ fun UpdateScheduleAndRemarksDialog(
                             onClick = { selectedSlot = slot },
                             label = { Text(slot) },
                             modifier = Modifier.testTag("tech_time_slot_$slot")
+                        )
+                    }
+                }
+                if (willReturnToOpenOnRescheduleOrDelay && requiresRemarks) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tech_reschedule_open_notice")
+                    ) {
+                        Text(
+                            text = "Note: Marking this job order as Rescheduled or Delayed automatically returns it to the Open Jobs Board so another available technician can claim it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(10.dp)
                         )
                     }
                 }

@@ -29,15 +29,21 @@ import {
   computePartnerTier,
   computeRoiBreakEven,
   computeWarrantyStatus,
+  doesPartnerManagerOwnPartner,
   estimateServiceCost,
   evaluateDiagnosticQuiz,
   exportPartnersCsv,
   extractReferralCodeFromInput,
+  filterPartnersForPartnerManager,
+  filterVisitorSessions,
   findNearestBranchForArea,
   formatActionableErrorWithNextStep,
   formatCentavos,
+  formatRelativeLastSeen,
+  formatVisitorSurfaceLabel,
   generateAffiliateCodeForUid,
   generatePartnerCodeForUid,
+  getEffectiveVisitorState,
   isBranchCoveringArea,
   isPartnerHighRisk,
   normalizeBannerLinkUrl,
@@ -47,11 +53,16 @@ import {
   parsePesosToCentavos,
   recommendAutoSchedule,
   renderQrSvg,
+  resolvePartnerAssignmentForArea,
   resolveRepair5StepIndex,
   resolveRepairStage,
   searchKnowledgeBase,
+  shouldReturnJobToOpenOnScheduleChange,
   shouldTriggerAutoPayout,
   sortTechniciansOnlineFirst,
+  summarizeVisitorSessions,
+  VISITOR_IDLE_WINDOW_MILLIS,
+  VISITOR_ONLINE_WINDOW_MILLIS,
   validateProductOrderInput,
   validateRepairRequestInput
 } from "../renderer/shared-logic.mjs";
@@ -535,6 +546,151 @@ test("Windows Batch B shared-logic parity: 5-step tracker, warranty, 6-mo avg co
     ).includes("Pickup: 5★")
   );
 });
+
+test("Windows Desktop Technician Reschedule/Delay returns job order to Open Jobs", () => {
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("TECHNICIAN", "RESCHEDULED", false), true);
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("TECHNICIAN", "DELAYED", false), true);
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("TECHNICIAN", "ON_SCHEDULE", true), true);
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("TECHNICIAN", "ON_SCHEDULE", false), false);
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("MANAGER", "RESCHEDULED", false), false);
+  assert.equal(shouldReturnJobToOpenOnScheduleChange("ADMIN", "DELAYED", false), false);
+
+  const rendererDir = path.join(WINDOWS_APP_DIR, "renderer");
+  const firebaseSvc = fs.readFileSync(path.join(rendererDir, "firebase-service.mjs"), "utf8");
+  const appJs = fs.readFileSync(path.join(rendererDir, "app.js"), "utf8");
+  assert.ok(firebaseSvc.includes('from "/shared-logic.mjs"'));
+  assert.ok(firebaseSvc.includes("shouldReturnJobToOpenOnScheduleChange"));
+  assert.ok(firebaseSvc.includes('updates.status = "OPEN"'));
+  assert.ok(appJs.includes("mSchedOpenNotice"));
+  assert.ok(appJs.includes("res?.returnedToOpen"));
+});
+
+test("Windows Desktop: Admin/Co-Admin-only Departments & Area Coverage, Operations isolation, and Partner Segregation", () => {
+  const partnerDepartments = [
+    {
+      id: "pdept_lapu",
+      name: "Lapu-Lapu PisoWiFi",
+      coverageAreas: ["Lapu-Lapu City", "Mactan"],
+      branchId: "br_lapu",
+      branchName: "Lapu Hub",
+      managerEmails: ["lapu.pm@wifast.ph"],
+      active: true
+    }
+  ];
+  const branches = [
+    {
+      id: "br_cebu",
+      name: "Cebu Hub",
+      cityArea: "Cebu City",
+      coverageAreas: ["Cebu City", "Mandaue City"],
+      partnerManagerEmails: ["cebu.pm@wifast.ph"],
+      active: true
+    }
+  ];
+  const partnerManagers = [
+    { email: "lapu.pm@wifast.ph", displayName: "Lapu PM", managerType: "PISOWIFI_PARTNER", status: "ACTIVE" },
+    { email: "cebu.pm@wifast.ph", displayName: "Cebu PM", managerType: "PISOWIFI_PARTNER", status: "ACTIVE" }
+  ];
+
+  const resolved = resolvePartnerAssignmentForArea({
+    cityArea: "Mandaue City",
+    partnerDepartments,
+    branches,
+    partnerManagers
+  });
+  assert.equal(resolved.branchId, "br_cebu");
+  assert.equal(resolved.assignedManagerEmail, "cebu.pm@wifast.ph");
+
+  const partners = [
+    { id: "p1", cityArea: "Mactan", departmentId: "pdept_lapu", assignedManagerEmail: "lapu.pm@wifast.ph" },
+    { id: "p2", cityArea: "Cebu City", branchId: "br_cebu", assignedManagerEmail: "cebu.pm@wifast.ph" }
+  ];
+  assert.equal(doesPartnerManagerOwnPartner({ managerEmail: "lapu.pm@wifast.ph", partner: partners[0], partnerDepartments, branches }), true);
+  assert.deepEqual(
+    filterPartnersForPartnerManager({ managerEmail: "cebu.pm@wifast.ph", partners, partnerDepartments, branches }).map((p) => p.id),
+    ["p2"]
+  );
+
+  const rendererDir = path.join(WINDOWS_APP_DIR, "renderer");
+  const mgrWs = fs.readFileSync(path.join(rendererDir, "manager-workspace.mjs"), "utf8");
+  const admWs = fs.readFileSync(path.join(rendererDir, "admin-workspace.mjs"), "utf8");
+  const firebaseSvc = fs.readFileSync(path.join(rendererDir, "firebase-service.mjs"), "utf8");
+
+  assert.ok(!mgrWs.includes('id: "mgr-depts"'));
+  assert.ok(!mgrWs.includes('id: "mgr-branches"'));
+  assert.ok(admWs.includes('id: "adm-branches"'));
+  assert.ok(admWs.includes('id: "adm-partners"'));
+  assert.ok(admWs.includes("renderAdminPartnerSegregationTab"));
+  assert.ok(firebaseSvc.includes("assertAdminActor"));
+  assert.ok(firebaseSvc.includes("export async function adminSegregatePisoWifiPartner("));
+});
+
+test("Windows Desktop: Realtime Visitors Monitoring summarizes sessions and wires presence + Admin UI", () => {
+  const now = 1_800_000_000_000;
+  const sessions = [
+    {
+      id: "win_admin_1",
+      visitorName: "Glenn Admin",
+      visitorRole: "ADMIN",
+      platform: "WINDOWS",
+      surface: "ADMIN_DASHBOARD",
+      activeTab: "adm-overview",
+      status: "ONLINE",
+      lastSeenAtMillis: now - 10_000
+    },
+    {
+      id: "web_guest_1",
+      visitorName: "Guest Visitor",
+      visitorRole: "GUEST",
+      platform: "WEB",
+      surface: "STOREFRONT",
+      status: "ONLINE",
+      lastSeenAtMillis: now - (VISITOR_ONLINE_WINDOW_MILLIS + 10_000)
+    },
+    {
+      id: "and_off_1",
+      visitorName: "Offline Android",
+      visitorRole: "CUSTOMER",
+      platform: "ANDROID",
+      surface: "CUSTOMER_WORKSPACE",
+      status: "ONLINE",
+      lastSeenAtMillis: now - (VISITOR_IDLE_WINDOW_MILLIS + 10_000)
+    }
+  ];
+
+  const summary = summarizeVisitorSessions(sessions, now);
+  assert.equal(summary.liveTotal, 2);
+  assert.equal(summary.onlineCount, 1);
+  assert.equal(summary.idleCount, 1);
+  assert.equal(summary.offlineCount, 1);
+  assert.equal(summary.windowsCount, 1);
+  assert.equal(summary.webCount, 1);
+  assert.equal(summary.adminCount, 1);
+  assert.equal(summary.guestCount, 1);
+
+  assert.deepEqual(
+    filterVisitorSessions(sessions, { filter: "WINDOWS", includeOffline: false, nowMillis: now }).map((s) => s.id),
+    ["win_admin_1"]
+  );
+  assert.equal(getEffectiveVisitorState(sessions[2], now), "OFFLINE");
+  assert.equal(formatVisitorSurfaceLabel("ADMIN_DASHBOARD", "adm-overview"), "Admin Hub • adm-overview");
+  assert.equal(formatRelativeLastSeen(now - 5_000, now), "Just now");
+
+  const rendererDir = path.join(WINDOWS_APP_DIR, "renderer");
+  const appJs = fs.readFileSync(path.join(rendererDir, "app.js"), "utf8");
+  const firebaseSvc = fs.readFileSync(path.join(rendererDir, "firebase-service.mjs"), "utf8");
+  const admWs = fs.readFileSync(path.join(rendererDir, "admin-workspace.mjs"), "utf8");
+
+  assert.ok(firebaseSvc.includes("export async function upsertVisitorSession("));
+  assert.ok(firebaseSvc.includes("export async function adminClearOfflineVisitors("));
+  assert.ok(appJs.includes("syncVisitorPresence"));
+  assert.ok(appJs.includes("onVisitorSessions"));
+  assert.ok(admWs.includes("Realtime Visitors Monitor"));
+  assert.ok(admWs.includes("admClearOfflineVisitorsBtn"));
+});
+
+
+
 
 
 
