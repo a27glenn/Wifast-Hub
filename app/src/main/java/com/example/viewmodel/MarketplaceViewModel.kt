@@ -441,8 +441,12 @@ class MarketplaceViewModel(
         else flowOf(emptyList())
     }.toSafeState(emptyList(), "visitorSessions")
 
+    private val _announcementsLoaded = MutableStateFlow(false)
+    val announcementsLoaded: StateFlow<Boolean> = _announcementsLoaded.asStateFlow()
+
     val announcements: StateFlow<List<Announcement>> =
         repository.observeAnnouncements()
+            .onEach { _announcementsLoaded.value = true }
             .map { list ->
                 list.sortedByDescending {
                     if (it.createdAtMillis > 0L) it.createdAtMillis else (it.createdAt?.seconds ?: 0L) * 1000L

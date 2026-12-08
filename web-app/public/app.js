@@ -672,6 +672,7 @@ const state = {
   seenNotifIds: new Set(),
   notificationsInitialized: false,
   announcements: [],
+  announcementsInitialized: false,
   seenAnnouncementIds: new Set(),
   announcementSessionStartedAt: Date.now(),
   activeAnnouncementTimer: null,
@@ -923,7 +924,7 @@ function showAnnouncementPopup(announcement) {
     dom.annPopupMessage.textContent = String(announcement.message || "");
   }
   if (dom.annPopupMeta) {
-    const who = announcement.sentByName || "WiFast Admin";
+    const who = announcement.senderName || announcement.sentByName || "WiFast Admin";
     const when = formatDateTime(announcement.createdAt || announcement.createdAtMillis || Date.now());
     dom.annPopupMeta.textContent = `From ${who} • ${when}`;
   }
@@ -4824,6 +4825,8 @@ function startWorkspaceSubscription(uid, roleAuth) {
   state.wishlistIds = loadWishlistIds(uid);
   state.seenNotifIds = loadPersistedSeenSet(getNotifiedStorageKey(uid));
   state.notificationsInitialized = false;
+  state.announcements = [];
+  state.announcementsInitialized = false;
   state.seenAnnouncementIds = loadPersistedSeenSet(getSeenAnnStorageKey(uid));
   state.announcementSessionStartedAt = Date.now();
 
@@ -4923,35 +4926,9 @@ function startWorkspaceSubscription(uid, roleAuth) {
     onAnnouncements: (announcements) => {
       const list = Array.isArray(announcements) ? announcements : [];
       state.announcements = list;
-      const annSeenKey = getSeenAnnStorageKey(uid);
-      const nowMs = Date.now();
-      const sorted = [...list].sort(
-        (a, b) => toSortMillis(a.createdAt || a.createdAtMillis) - toSortMillis(b.createdAt || b.createdAtMillis)
-      );
-      let latestMatch = null;
-      let changed = false;
-      sorted.forEach((ann) => {
-        if (
-          shouldShowAnnouncementPopup(ann, {
-            workspaceMode: state.workspaceMode,
-            roleAuth: state.roleAuth,
-            seenIds: state.seenAnnouncementIds,
-            sessionStartedAtMillis: state.announcementSessionStartedAt,
-            nowMillis: nowMs
-          })
-        ) {
-          state.seenAnnouncementIds.add(ann.id);
-          changed = true;
-          latestMatch = ann;
-        }
-      });
-      if (changed) {
-        persistSeenSet(annSeenKey, state.seenAnnouncementIds);
-      }
-      if (latestMatch) {
-        playConfiguredNotificationBeep();
-        showAnnouncementPopup(latestMatch);
-      }
+      const isLiveArrival = state.announcementsInitialized;
+      state.announcementsInitialized = true;
+      evaluatePendingAnnouncements(isLiveArrival);
       if (state.workspaceMode === "ADMIN" && state.activeTab === "adm-overview") {
         renderActiveTab();
       }
@@ -5090,6 +5067,43 @@ function enterWorkspaceWithMode(mode) {
   const nextTab = isTabValidForMode(state.activeTab, mode) ? state.activeTab : defaultTabForMode(mode);
   switchTab(nextTab);
   maybeOpenPendingDeepLink();
+  evaluatePendingAnnouncements(false);
+}
+
+function evaluatePendingAnnouncements(isLiveArrival = false) {
+  const uid = state.currentUser?.uid;
+  if (!uid) return;
+  const list = Array.isArray(state.announcements) ? state.announcements : [];
+  if (list.length === 0) return;
+  const annSeenKey = getSeenAnnStorageKey(uid);
+  const nowMs = Date.now();
+  const sorted = [...list].sort(
+    (a, b) => toSortMillis(a.createdAt || a.createdAtMillis) - toSortMillis(b.createdAt || b.createdAtMillis)
+  );
+  let latestMatch = null;
+  let changed = false;
+  sorted.forEach((ann) => {
+    if (
+      shouldShowAnnouncementPopup(ann, {
+        workspaceMode: state.workspaceMode,
+        seenIds: state.seenAnnouncementIds,
+        sessionStartedAtMillis: state.announcementSessionStartedAt,
+        nowMillis: nowMs,
+        isLiveArrival
+      })
+    ) {
+      state.seenAnnouncementIds.add(ann.id);
+      changed = true;
+      latestMatch = ann;
+    }
+  });
+  if (changed) {
+    persistSeenSet(annSeenKey, state.seenAnnouncementIds);
+  }
+  if (latestMatch) {
+    playConfiguredNotificationBeep();
+    showAnnouncementPopup(latestMatch);
+  }
 }
 
 function openStageSurveyModal(jobId, stageName) {

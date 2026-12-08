@@ -1378,7 +1378,17 @@ test("Messenger new-tab links, removable/returnable AdSense, 1-time-only beep al
   assert.equal(doesAnnouncementTargetWorkspace(ann, "CUSTOMER"), true);
   assert.equal(doesAnnouncementTargetWorkspace(ann, "TECHNICIAN"), true);
   assert.equal(doesAnnouncementTargetWorkspace(ann, "MANAGER"), true);
+  assert.equal(doesAnnouncementTargetWorkspace(ann, "PARTNER_MANAGER"), true);
+  assert.equal(doesAnnouncementTargetWorkspace(ann, "PARTNER_COLLECTOR"), true);
   assert.equal(doesAnnouncementTargetWorkspace(ann, "ADMIN"), false);
+
+  // Pressing only a single workspace checkbox routes exclusively to that workspace
+  assert.equal(doesAnnouncementTargetWorkspace({ ...ann, targetRoles: ["CUSTOMER"] }, "CUSTOMER"), true);
+  assert.equal(doesAnnouncementTargetWorkspace({ ...ann, targetRoles: ["CUSTOMER"] }, "TECHNICIAN"), false);
+  assert.equal(doesAnnouncementTargetWorkspace({ ...ann, targetRoles: ["TECHNICIAN"] }, "TECHNICIAN"), true);
+  assert.equal(doesAnnouncementTargetWorkspace({ ...ann, targetRoles: ["TECHNICIAN"] }, "MANAGER"), false);
+  assert.equal(doesAnnouncementTargetWorkspace({ ...ann, targetRoles: ["MANAGER"] }, "MANAGER"), true);
+  assert.equal(doesAnnouncementTargetWorkspace({ ...ann, targetRoles: ["MANAGER"] }, "CUSTOMER"), false);
 
   assert.equal(
     shouldShowAnnouncementPopup(ann, {
@@ -1399,10 +1409,10 @@ test("Messenger new-tab links, removable/returnable AdSense, 1-time-only beep al
     }),
     false
   );
-  // Stale announcement (> 20s before session start) does not pop up repeatedly on reload
+  // Stale announcement (> 120s before session start) does not pop up repeatedly on reload
   assert.equal(
     shouldShowAnnouncementPopup(
-      { ...ann, createdAtMillis: now - 60_000 },
+      { ...ann, createdAtMillis: now - 180_000 },
       {
         workspaceMode: "TECHNICIAN",
         seenIds: new Set(),
@@ -1411,6 +1421,20 @@ test("Messenger new-tab links, removable/returnable AdSense, 1-time-only beep al
       }
     ),
     false
+  );
+  // Live arrival during active session delivers even under device clock skew
+  assert.equal(
+    shouldShowAnnouncementPopup(
+      { ...ann, createdAtMillis: now - 600_000 },
+      {
+        workspaceMode: "MANAGER",
+        seenIds: new Set(),
+        sessionStartedAtMillis: now,
+        nowMillis: now,
+        isLiveArrival: true
+      }
+    ),
+    true
   );
 
   // 5. Verify Web HTML, CSS, JS, Admin, Manager & Rules wiring
@@ -1431,10 +1455,14 @@ test("Messenger new-tab links, removable/returnable AdSense, 1-time-only beep al
   assert.ok(appJs.includes("initMessengerInAppSupport"));
   assert.ok(appJs.includes("syncGoogleAdSense"));
   assert.ok(appJs.includes("showAnnouncementPopup"));
+  assert.ok(appJs.includes("evaluatePendingAnnouncements"));
   assert.ok(appJs.includes("wifast_notified_ids_"));
   assert.ok(admWs.includes("admAdRemoveBtn"));
   assert.ok(admWs.includes("admAdReturnBtn"));
   assert.ok(admWs.includes("admBroadcastAnnouncementForm"));
+  assert.ok(admWs.includes('id="annTargetCust"'));
+  assert.ok(admWs.includes('id="annTargetTech"'));
+  assert.ok(admWs.includes('id="annTargetMgr"'));
   assert.ok(mgrWs.includes("Once Only"));
   assert.ok(fbSvc.includes("adminSaveAdSenseConfig"));
   assert.ok(fbSvc.includes("adminSendAnnouncement"));

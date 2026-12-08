@@ -92,7 +92,12 @@ const admUiState = {
   segDeptMgrs: new Set(),
   segSelectedPartnerId: null,
   visitorFilter: "ALL_LIVE",
-  visitorIncludeOffline: false
+  visitorIncludeOffline: false,
+  annTitle: "",
+  annMessage: "",
+  annTargetCust: true,
+  annTargetTech: true,
+  annTargetMgr: true
 };
 
 export function renderRealtimeVisitorsMonitorHtml(
@@ -275,25 +280,29 @@ function renderAdminOverviewTab(panel, ctx) {
         <form id="admBroadcastAnnouncementForm" class="mt-12">
           <label>
             Announcement Title *
-            <input id="annTitleInput" type="text" maxlength="120" placeholder="e.g., System Advisory or Promo Update" required />
+            <input id="annTitleInput" type="text" maxlength="120" value="${escapeHtml(admUiState.annTitle)}" placeholder="e.g., System Advisory or Promo Update" required />
           </label>
           <label class="mt-8">
             Pop-Up Message *
-            <textarea id="annMsgInput" rows="2" maxlength="600" placeholder="Write the live pop-up message for Customers, Technicians, and Managers..." required></textarea>
+            <textarea id="annMsgInput" rows="2" maxlength="600" placeholder="Write the live pop-up message for Customers, Technicians, and Managers..." required>${escapeHtml(admUiState.annMessage)}</textarea>
           </label>
-          <div class="chip-row mt-8">
-            <label class="chip active" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-              <input type="checkbox" id="annTargetCust" checked style="width:auto;" /> Customers
+          <div class="small muted mt-8">Select Workspaces to Receive Pop-Up:</div>
+          <div class="chip-row mt-8" id="annTargetCheckboxGroup">
+            <label class="chip ${admUiState.annTargetCust ? "active" : ""}" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="annTargetCust" ${admUiState.annTargetCust ? "checked" : ""} style="width:16px;height:16px;accent-color:#3B82F6;" /> Customers Workspace
             </label>
-            <label class="chip active" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-              <input type="checkbox" id="annTargetTech" checked style="width:auto;" /> Technicians
+            <label class="chip ${admUiState.annTargetTech ? "active" : ""}" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="annTargetTech" ${admUiState.annTargetTech ? "checked" : ""} style="width:16px;height:16px;accent-color:#3B82F6;" /> Technicians Workspace
             </label>
-            <label class="chip active" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-              <input type="checkbox" id="annTargetMgr" checked style="width:auto;" /> Managers
+            <label class="chip ${admUiState.annTargetMgr ? "active" : ""}" style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" id="annTargetMgr" ${admUiState.annTargetMgr ? "checked" : ""} style="width:16px;height:16px;accent-color:#3B82F6;" /> Managers Workspace
             </label>
           </div>
+          <div id="annCheckboxHint" class="small ${!admUiState.annTargetCust && !admUiState.annTargetTech && !admUiState.annTargetMgr ? "" : "hidden"}" style="color:#FCA5A5;margin-top:6px;">
+            Check at least one workspace checkbox above (Customers, Technicians, or Managers).
+          </div>
           <div class="row-gap mt-12">
-            <button id="annSendBtn" class="btn btn-primary btn-sm" type="submit">📢 Send Pop-Up Announcement</button>
+            <button id="annSendBtn" class="btn btn-primary btn-sm" type="submit" ${!admUiState.annTargetCust && !admUiState.annTargetTech && !admUiState.annTargetMgr ? "disabled" : ""}>📢 Send Pop-Up Announcement</button>
           </div>
         </form>
         ${
@@ -433,6 +442,31 @@ function renderAdminOverviewTab(panel, ctx) {
       btn.disabled = false;
     }
   });
+  panel.querySelector("#annTitleInput")?.addEventListener("input", (ev) => {
+    admUiState.annTitle = ev.target.value;
+  });
+  panel.querySelector("#annMsgInput")?.addEventListener("input", (ev) => {
+    admUiState.annMessage = ev.target.value;
+  });
+  const syncAnnouncementTargetUi = () => {
+    const custEl = panel.querySelector("#annTargetCust");
+    const techEl = panel.querySelector("#annTargetTech");
+    const mgrEl = panel.querySelector("#annTargetMgr");
+    admUiState.annTargetCust = Boolean(custEl?.checked);
+    admUiState.annTargetTech = Boolean(techEl?.checked);
+    admUiState.annTargetMgr = Boolean(mgrEl?.checked);
+    [custEl, techEl, mgrEl].forEach((cb) => {
+      cb?.closest("label")?.classList.toggle("active", Boolean(cb.checked));
+    });
+    const anyChecked = admUiState.annTargetCust || admUiState.annTargetTech || admUiState.annTargetMgr;
+    const sendBtn = panel.querySelector("#annSendBtn");
+    if (sendBtn) sendBtn.disabled = !anyChecked;
+    panel.querySelector("#annCheckboxHint")?.classList.toggle("hidden", anyChecked);
+  };
+  ["#annTargetCust", "#annTargetTech", "#annTargetMgr"].forEach((sel) => {
+    panel.querySelector(sel)?.addEventListener("change", syncAnnouncementTargetUi);
+  });
+
   panel.querySelector("#admBroadcastAnnouncementForm")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const btn = panel.querySelector("#annSendBtn");
@@ -440,23 +474,29 @@ function renderAdminOverviewTab(panel, ctx) {
     if (panel.querySelector("#annTargetCust")?.checked) targets.push("CUSTOMER");
     if (panel.querySelector("#annTargetTech")?.checked) targets.push("TECHNICIAN");
     if (panel.querySelector("#annTargetMgr")?.checked) targets.push("MANAGER");
+    if (targets.length === 0) {
+      ctx.showToast("Check at least one workspace checkbox (Customers, Technicians, or Managers).", true);
+      return;
+    }
     btn.disabled = true;
     try {
       await adminSendAnnouncement(
         {
           title: panel.querySelector("#annTitleInput").value,
           message: panel.querySelector("#annMsgInput").value,
-          targetRoles: targets.length ? targets : ["CUSTOMER", "TECHNICIAN", "MANAGER"]
+          targetRoles: targets
         },
         ctx.getActorName()
       );
+      admUiState.annTitle = "";
+      admUiState.annMessage = "";
       panel.querySelector("#annTitleInput").value = "";
       panel.querySelector("#annMsgInput").value = "";
-      ctx.showToast("Announcement pop-up broadcast to Customers, Technicians & Managers!");
+      ctx.showToast(`Announcement pop-up sent to: ${targets.join(", ")}!`);
     } catch (err) {
       ctx.showToast(err?.message || "Could not send announcement.", true);
     } finally {
-      btn.disabled = false;
+      syncAnnouncementTargetUi();
     }
   });
   panel.querySelectorAll("[data-adm-del-ann]").forEach((btn) =>

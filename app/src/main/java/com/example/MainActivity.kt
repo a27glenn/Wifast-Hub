@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -381,6 +382,7 @@ private fun WiFastMainShell(
     val myPartnerCollections by viewModel.myPartnerCollections.collectAsStateWithLifecycle()
     val visitorSessions by viewModel.visitorSessions.collectAsStateWithLifecycle()
     val announcements by viewModel.announcements.collectAsStateWithLifecycle()
+    val announcementsLoaded by viewModel.announcementsLoaded.collectAsStateWithLifecycle()
 
     val selectedJob by viewModel.selectedJob.collectAsStateWithLifecycle()
     val assignedTechnician by viewModel.assignedTechnicianProfile.collectAsStateWithLifecycle()
@@ -443,11 +445,15 @@ private fun WiFastMainShell(
     }
 
     val announcementSessionStartMillis = remember { System.currentTimeMillis() }
+    var announcementsInitialized by remember { mutableStateOf(false) }
     var seenAnnouncementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var activePopupAnnouncement by remember { mutableStateOf<Announcement?>(null) }
     var popupCountdownSeconds by remember { mutableIntStateOf(5) }
 
-    LaunchedEffect(announcements, workspaceMode, isManager) {
+    LaunchedEffect(announcements, announcementsLoaded, workspaceMode) {
+        if (!announcementsLoaded) return@LaunchedEffect
+        val isLiveArrival = announcementsInitialized
+        announcementsInitialized = true
         val nowMs = System.currentTimeMillis()
         val sorted = announcements.sortedBy {
             if (it.createdAtMillis > 0L) it.createdAtMillis else (it.createdAt?.seconds ?: 0L) * 1000L
@@ -459,7 +465,8 @@ private fun WiFastMainShell(
                 isManager = isManager,
                 seenIds = seenAnnouncementIds,
                 sessionStartedAtMillis = announcementSessionStartMillis,
-                nowMillis = nowMs
+                nowMillis = nowMs,
+                isLiveArrival = isLiveArrival
             ) && NotifiedEventStore.markOnceIfNew(context, "ann_${ann.id}")
         }
         if (unseenMatches.isNotEmpty()) {
@@ -522,6 +529,7 @@ private fun WiFastMainShell(
                 onDismiss = { activePopupAnnouncement = null },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .zIndex(100f)
                     .statusBarsPadding()
             )
         }
@@ -1204,6 +1212,7 @@ private fun WiFastMainShell(
             onDismiss = { activePopupAnnouncement = null },
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .zIndex(100f)
                 .statusBarsPadding()
         )
     }
@@ -1226,12 +1235,16 @@ private fun AdminAnnouncementPopupOverlay(
             .testTag("admin_announcement_popup_overlay")
     ) {
         if (announcement != null) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
-                modifier = Modifier.widthIn(max = 560.dp)
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.TopCenter
             ) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
+                    modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth()
+                ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1287,11 +1300,17 @@ private fun AdminAnnouncementPopupOverlay(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
+                    Text(
+                        text = "From ${announcement.resolvedSenderName()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                    )
                     LinearProgressIndicator(
                         progress = { (countdownSeconds.coerceIn(0, 5)) / 5f },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+            }
             }
         }
     }

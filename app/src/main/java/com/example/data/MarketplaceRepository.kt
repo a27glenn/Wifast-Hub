@@ -6969,14 +6969,16 @@ class MarketplaceRepository(
         if (cleanTitle.length < 2) {
             return Result.failure(IllegalArgumentException("Announcement title must be at least 2 characters."))
         }
-        if (cleanMsg.length < 3) {
-            return Result.failure(IllegalArgumentException("Announcement message must be at least 3 characters."))
+        if (cleanMsg.length < 2) {
+            return Result.failure(IllegalArgumentException("Announcement message must be at least 2 characters."))
         }
         val cleanTargets = targetRoles
             .map { it.trim().uppercase() }
-            .filter { it in setOf("CUSTOMER", "TECHNICIAN", "MANAGER") }
+            .filter { it in setOf("CUSTOMER", "TECHNICIAN", "MANAGER", "ADMIN", "ALL") }
             .distinct()
-            .ifEmpty { listOf("CUSTOMER", "TECHNICIAN", "MANAGER") }
+        if (cleanTargets.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Select at least one target workspace checkbox."))
+        }
 
         return runFirestoreWrite(OperationType.CREATE, "announcements") {
             val annRef = db.collection("announcements").document()
@@ -6987,9 +6989,9 @@ class MarketplaceRepository(
                     "title" to cleanTitle,
                     "message" to cleanMsg,
                     "targetRoles" to cleanTargets,
+                    "senderId" to uid,
+                    "senderName" to adminName.ifBlank { "WiFast Admin" }.take(80),
                     "active" to true,
-                    "sentByUid" to uid,
-                    "sentByName" to adminName.ifBlank { "WiFast Admin" }.take(80),
                     "createdAtMillis" to System.currentTimeMillis(),
                     "createdAt" to FieldValue.serverTimestamp()
                 )

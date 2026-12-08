@@ -1819,7 +1819,7 @@ input:focus, select:focus, textarea:focus {
   left: 50%;
   transform: translateX(-50%);
   width: min(560px, calc(100vw - 28px));
-  z-index: 95;
+  z-index: 1200;
   pointer-events: auto;
   animation: announcementPopIn 0.25s ease-out;
 }

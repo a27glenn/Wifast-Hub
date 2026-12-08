@@ -2021,11 +2021,16 @@ data class Announcement(
     val message: String = "",
     val targetRoles: List<String> = listOf("CUSTOMER", "TECHNICIAN", "MANAGER"),
     val active: Boolean = true,
+    val senderId: String = "",
+    val senderName: String = "",
     val sentByUid: String = "",
     val sentByName: String = "",
     val createdAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
-)
+) {
+    fun resolvedSenderName(): String =
+        senderName.ifBlank { sentByName }.ifBlank { "WiFast Admin" }
+}
 
 object AnnouncementHelper {
     const val POPUP_DURATION_MS = 5_000L
@@ -2047,13 +2052,13 @@ object AnnouncementHelper {
     fun doesTargetWorkspace(
         announcement: Announcement,
         workspaceModeName: String,
-        isManager: Boolean = false
+        @Suppress("UNUSED_PARAMETER") isManager: Boolean = false
     ): Boolean {
         if (!announcement.active) return false
         val targets = announcement.targetRoles
             .map { it.trim().uppercase() }
             .filter { it.isNotBlank() }
-            .ifEmpty { listOf("CUSTOMER", "TECHNICIAN", "MANAGER") }
+        if (targets.isEmpty()) return false
         if ("ALL" in targets) return true
 
         val mode = workspaceModeName.trim().uppercase()
@@ -2061,28 +2066,26 @@ object AnnouncementHelper {
         if (mode == "TECHNICIAN" && "TECHNICIAN" in targets) return true
         if (mode in setOf("MANAGER", "PARTNER_MANAGER", "PARTNER_COLLECTOR") && "MANAGER" in targets) return true
         if (mode == "ADMIN" && "ADMIN" in targets) return true
-        if (isManager && "MANAGER" in targets) return true
         return false
     }
 
     fun shouldShowPopup(
         announcement: Announcement,
         workspaceModeName: String,
-        isManager: Boolean,
-        seenIds: Set<String>,
-        sessionStartedAtMillis: Long,
-        nowMillis: Long = System.currentTimeMillis()
+        isManager: Boolean = false,
+        seenIds: Set<String> = emptySet(),
+        sessionStartedAtMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = System.currentTimeMillis(),
+        isLiveArrival: Boolean = false
     ): Boolean {
         if (announcement.id.isBlank()) return false
         if (announcement.id in seenIds) return false
         if (!doesTargetWorkspace(announcement, workspaceModeName, isManager)) return false
-        val createdMs = if (announcement.createdAtMillis > 0L) {
-            announcement.createdAtMillis
-        } else {
-            (announcement.createdAt?.seconds ?: 0L) * 1000L
-        }
+        if (isLiveArrival) return true
+        val serverMs = (announcement.createdAt?.seconds ?: 0L) * 1000L
+        val createdMs = maxOf(announcement.createdAtMillis, serverMs)
         if (createdMs <= 0L) return false
-        val cutoff = minOf(sessionStartedAtMillis, nowMillis) - 20_000L
+        val cutoff = minOf(sessionStartedAtMillis, nowMillis) - 120_000L
         return createdMs >= cutoff
     }
 }

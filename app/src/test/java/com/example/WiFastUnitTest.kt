@@ -1492,6 +1492,26 @@ class WiFastUnitTest {
                 nowMillis = now
             )
         )
+        assertTrue(
+            com.example.model.AnnouncementHelper.shouldShowPopup(
+                announcement = ann,
+                workspaceModeName = "PARTNER_MANAGER",
+                isManager = false,
+                seenIds = emptySet(),
+                sessionStartedAtMillis = now - 5_000L,
+                nowMillis = now
+            )
+        )
+        assertTrue(
+            com.example.model.AnnouncementHelper.shouldShowPopup(
+                announcement = ann,
+                workspaceModeName = "PARTNER_COLLECTOR",
+                isManager = false,
+                seenIds = emptySet(),
+                sessionStartedAtMillis = now - 5_000L,
+                nowMillis = now
+            )
+        )
         assertFalse(
             com.example.model.AnnouncementHelper.shouldShowPopup(
                 announcement = ann,
@@ -1509,6 +1529,36 @@ class WiFastUnitTest {
                 isManager = false,
                 seenIds = setOf("ann_android_1"),
                 sessionStartedAtMillis = now - 5_000L,
+                nowMillis = now
+            )
+        )
+
+        // Single-workspace checkbox targeting (e.g. Managers only must NOT show in Customer workspace even if user has isManager=true)
+        val mgrOnly = ann.copy(id = "ann_mgr_only", targetRoles = listOf("MANAGER"))
+        assertFalse(
+            com.example.model.AnnouncementHelper.doesTargetWorkspace(
+                announcement = mgrOnly,
+                workspaceModeName = "CUSTOMER",
+                isManager = true
+            )
+        )
+        assertTrue(
+            com.example.model.AnnouncementHelper.doesTargetWorkspace(
+                announcement = mgrOnly,
+                workspaceModeName = "MANAGER",
+                isManager = true
+            )
+        )
+
+        // Live arrival ignores client clock skew
+        val skewedLive = ann.copy(id = "ann_skewed", createdAtMillis = now - 600_000L)
+        assertTrue(
+            com.example.model.AnnouncementHelper.shouldShowPopup(
+                announcement = skewedLive,
+                workspaceModeName = "TECHNICIAN",
+                isLiveArrival = true,
+                seenIds = emptySet(),
+                sessionStartedAtMillis = now,
                 nowMillis = now
             )
         )

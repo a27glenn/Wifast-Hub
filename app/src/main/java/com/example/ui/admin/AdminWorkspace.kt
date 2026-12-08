@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -456,29 +458,32 @@ fun AdminAnnouncementBroadcastCard(
                     .fillMaxWidth()
                     .testTag("admin_ann_message_input")
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Text(
+                text = "Select Workspaces to Receive Pop-Up:",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                FilterChip(
-                    selected = targetCustomer,
-                    onClick = { targetCustomer = !targetCustomer },
-                    label = { Text("Customers") },
-                    modifier = Modifier.testTag("ann_target_customer")
+                AnnouncementTargetCheckboxRow(
+                    label = "Customers Workspace",
+                    checked = targetCustomer,
+                    onCheckedChange = { targetCustomer = it },
+                    tag = "ann_target_customer"
                 )
-                FilterChip(
-                    selected = targetTech,
-                    onClick = { targetTech = !targetTech },
-                    label = { Text("Technicians") },
-                    modifier = Modifier.testTag("ann_target_technician")
+                AnnouncementTargetCheckboxRow(
+                    label = "Technicians Workspace",
+                    checked = targetTech,
+                    onCheckedChange = { targetTech = it },
+                    tag = "ann_target_technician"
                 )
-                FilterChip(
-                    selected = targetManager,
-                    onClick = { targetManager = !targetManager },
-                    label = { Text("Managers") },
-                    modifier = Modifier.testTag("ann_target_manager")
+                AnnouncementTargetCheckboxRow(
+                    label = "Managers Workspace",
+                    checked = targetManager,
+                    onCheckedChange = { targetManager = it },
+                    tag = "ann_target_manager"
                 )
             }
             val selectedTargets = buildList {
@@ -486,17 +491,24 @@ fun AdminAnnouncementBroadcastCard(
                 if (targetTech) add("TECHNICIAN")
                 if (targetManager) add("MANAGER")
             }
+            if (selectedTargets.isEmpty()) {
+                Text(
+                    text = "Check at least one workspace checkbox above (Customers, Technicians, or Managers).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
             Button(
                 onClick = {
                     val t = titleInput.trim()
                     val m = messageInput.trim()
-                    if (t.length >= 2 && m.length >= 3 && selectedTargets.isNotEmpty()) {
+                    if (t.length >= 2 && m.length >= 2 && selectedTargets.isNotEmpty()) {
                         onSendAnnouncement(t, m, selectedTargets)
                         titleInput = ""
                         messageInput = ""
                     }
                 },
-                enabled = !isBusy && titleInput.trim().length >= 2 && messageInput.trim().length >= 3 && selectedTargets.isNotEmpty(),
+                enabled = !isBusy && titleInput.trim().length >= 2 && messageInput.trim().length >= 2 && selectedTargets.isNotEmpty(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
@@ -545,6 +557,40 @@ fun AdminAnnouncementBroadcastCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AnnouncementTargetCheckboxRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    tag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(MaterialTheme.shapes.small)
+            .toggleable(
+                value = checked,
+                onValueChange = onCheckedChange,
+                role = Role.Checkbox
+            )
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal
+        )
     }
 }
 

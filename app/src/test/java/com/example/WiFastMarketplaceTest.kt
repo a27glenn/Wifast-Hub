@@ -2363,8 +2363,12 @@ class WiFastMarketplaceTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Broadcast Announcement to Customers, Technicians & Managers
+        // 1. Broadcast Announcement to Customers, Technicians & Managers (default all checked)
         composeRule.onNodeWithTag("admin_announcement_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("ann_target_customer").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("ann_target_technician").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("ann_target_manager").performScrollTo().assertIsDisplayed()
+
         composeRule.onNodeWithTag("admin_ann_title_input").performScrollTo().performTextInput("System Notice")
         composeRule.onNodeWithTag("admin_ann_message_input").performScrollTo().performTextInput("Same-day technicians active nationwide.")
         composeRule.onNodeWithTag("admin_ann_send_button").performScrollTo().performClick()
@@ -2373,6 +2377,17 @@ class WiFastMarketplaceTest {
         assertEquals("System Notice", sentTitle)
         assertEquals("Same-day technicians active nationwide.", sentMessage)
         assertEquals(listOf("CUSTOMER", "TECHNICIAN", "MANAGER"), sentTargets)
+
+        // Toggle checkboxes off for Customers & Managers -> sends strictly to Technicians only
+        composeRule.onNodeWithTag("ann_target_customer").performScrollTo().performClick()
+        composeRule.onNodeWithTag("ann_target_manager").performScrollTo().performClick()
+        composeRule.onNodeWithTag("admin_ann_title_input").performScrollTo().performTextInput("Tech Dispatch")
+        composeRule.onNodeWithTag("admin_ann_message_input").performScrollTo().performTextInput("Open jobs waiting.")
+        composeRule.onNodeWithTag("admin_ann_send_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("Tech Dispatch", sentTitle)
+        assertEquals(listOf("TECHNICIAN"), sentTargets)
 
         // 2. Google AdSense Return / Enable and Remove buttons
         composeRule.onNodeWithTag("admin_adsense_card").performScrollTo().assertIsDisplayed()

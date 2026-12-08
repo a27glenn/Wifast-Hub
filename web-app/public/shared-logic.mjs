@@ -2642,20 +2642,19 @@ export function normalizeAdSenseConfig(settings = null) {
   };
 }
 
-export function doesAnnouncementTargetWorkspace(announcement = {}, workspaceMode = "CUSTOMER", roleAuth = {}) {
+export function doesAnnouncementTargetWorkspace(announcement = {}, workspaceMode = "CUSTOMER") {
   if (!announcement || announcement.active === false) return false;
   const targets = Array.isArray(announcement.targetRoles)
     ? announcement.targetRoles.map((r) => String(r || "").trim().toUpperCase()).filter(Boolean)
     : ["CUSTOMER", "TECHNICIAN", "MANAGER"];
-  if (targets.length === 0 || targets.includes("ALL")) return true;
+  if (targets.length === 0) return false;
+  if (targets.includes("ALL")) return true;
 
   const mode = String(workspaceMode || "CUSTOMER").trim().toUpperCase();
   if (mode === "CUSTOMER" && targets.includes("CUSTOMER")) return true;
   if (mode === "TECHNICIAN" && targets.includes("TECHNICIAN")) return true;
   if (["MANAGER", "PARTNER_MANAGER", "PARTNER_COLLECTOR"].includes(mode) && targets.includes("MANAGER")) return true;
   if (mode === "ADMIN" && (targets.includes("ADMIN") || Boolean(announcement.includeAdminPreview))) return true;
-
-  if (roleAuth?.isManager && targets.includes("MANAGER")) return true;
   return false;
 }
 
@@ -2663,19 +2662,21 @@ export function shouldShowAnnouncementPopup(
   announcement = {},
   {
     workspaceMode = "CUSTOMER",
-    roleAuth = {},
     seenIds = null,
     sessionStartedAtMillis = Date.now(),
-    nowMillis = Date.now()
+    nowMillis = Date.now(),
+    isLiveArrival = false
   } = {}
 ) {
   if (!announcement?.id) return false;
   if (seenIds && typeof seenIds.has === "function" && seenIds.has(announcement.id)) return false;
-  if (!doesAnnouncementTargetWorkspace(announcement, workspaceMode, roleAuth)) return false;
-  const createdMs = Number(announcement.createdAtMillis || 0);
+  if (!doesAnnouncementTargetWorkspace(announcement, workspaceMode)) return false;
+  if (isLiveArrival) return true;
+  const serverSec = Number(announcement.createdAt?.seconds || 0);
+  const createdMs = Math.max(Number(announcement.createdAtMillis || 0), serverSec > 0 ? serverSec * 1000 : 0);
   if (createdMs <= 0) return false;
-  // Deliver immediately during session, or if broadcast within the last 20s just before sign-in
-  const cutoff = Math.min(Number(sessionStartedAtMillis || nowMillis), nowMillis) - 20_000;
+  // Allow 120s clock-skew tolerance on initial workspace entry
+  const cutoff = Math.min(Number(sessionStartedAtMillis || nowMillis), nowMillis) - 120_000;
   return createdMs >= cutoff;
 }
 
