@@ -192,9 +192,9 @@
       </div>
     </section>
 
-    <!-- Post-Sign-In Role Picker (Aligned with Android PostSignInRolePickerScreen) -->
-    <section id="rolePickerView" class="auth-shell hidden">
-      <div class="auth-card" id="rolePickerCard"></div>
+    <!-- Post-Sign-In Workspace & Role Picker Pop-Up (Aligned with Android PostSignInRolePickerScreen) -->
+    <section id="rolePickerView" class="modal-backdrop role-picker-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rolePickerHeading">
+      <div class="modal-card role-picker-modal" id="rolePickerCard"></div>
     </section>
 
     <!-- Main Web Workspace -->
@@ -264,7 +264,7 @@
               ✨ AI Assistant
             </button>
             <button id="reopenRolePickerBtn" class="btn btn-outline btn-sm" type="button" data-i18n="roleBtn">
-              Role
+              🔀 Workspace / Role
             </button>
             <button id="messengerSupportBtn" class="btn btn-outline btn-sm" type="button" data-i18n="contactAdminFbBtn">
               💬 Contact Admin FB

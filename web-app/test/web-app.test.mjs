@@ -155,8 +155,10 @@ test("Shared catalog and pricing parity holds for Web App", () => {
   assert.equal(normalizeEmailId("A27Glenn@gmail.com"), "a27glenn_gmail_com");
   assert.equal(normalizeBrowserUrl("wifast.example.com"), "https://wifast.example.com");
   assert.equal(generateAffiliateCodeForUid("abc12345xyz"), "WFABC12345");
+  assert.equal(APP_INVITE_BASE_URL, "https://wifast-hub.web.app");
+  assert.equal(PRODUCT_SHARE_BASE_URL, "https://wifast-hub.web.app/product");
   assert.equal(
-    extractReferralCodeFromInput("https://gen-lang-client-0101998663.web.app/product?id=p1&ref=wf123abc&type=product"),
+    extractReferralCodeFromInput("https://wifast-hub.web.app/product?id=p1&ref=wf123abc&type=product"),
     "WF123ABC"
   );
   assert.equal(
@@ -275,9 +277,12 @@ test("Web App HTML, manifest, Firebase Hosting configs, and workflow parity asse
   const stylesCss = fs.readFileSync(path.join(PUBLIC_DIR, "styles.css"), "utf8");
   const manifest = JSON.parse(fs.readFileSync(path.join(PUBLIC_DIR, "manifest.webmanifest"), "utf8"));
   const hostingCfg = JSON.parse(fs.readFileSync(path.join(WEB_APP_DIR, "firebase.json"), "utf8"));
+  const rootHostingCfg = JSON.parse(fs.readFileSync(path.resolve(WEB_APP_DIR, "../firebase.json"), "utf8"));
 
   assert.equal(manifest.name, "WiFast Repair Hub");
   assert.equal(hostingCfg.hosting.public, "public");
+  assert.equal(hostingCfg.hosting.site, "wifast-hub");
+  assert.equal(rootHostingCfg.hosting.site, "wifast-hub");
   assert.ok(firebaseSvc.includes("getFirestore(app, FIRESTORE_DATABASE_ID)"));
   assert.ok(firebaseSvc.includes("handleAuthRedirectResult"));
   assert.ok(firebaseSvc.includes("signInWithGoogleCrossPlatform"));
@@ -352,6 +357,11 @@ test("Web App HTML, manifest, Firebase Hosting configs, and workflow parity asse
   assert.ok(techWs.includes("export const TECHNICIAN_TABS"));
   assert.ok(admWs.includes("export const ADMIN_TABS"));
   assert.ok(stylesCss.includes(".repair-stage-badge--ongoing"));
+  assert.ok(stylesCss.includes(".role-picker-backdrop"));
+  assert.ok(stylesCss.includes(".role-picker-modal"));
+  assert.ok(indexHtml.includes('class="modal-backdrop role-picker-backdrop hidden"'));
+  assert.ok(appJs.includes("closeRolePickerPopup"));
+  assert.ok(appJs.includes("updateUnifiedWorkspaceRoleButton"));
 
   assert.ok(indexHtml.includes('id="frontStoreView"'), "Web app must include #frontStoreView public storefront");
   assert.ok(indexHtml.includes('id="fsDownloadAndroidBtn"'), "Missing #fsDownloadAndroidBtn in index.html");
@@ -1200,10 +1210,10 @@ test("Realtime Visitors Monitoring summarizes live/idle/offline sessions across 
 });
 
 test("Android APK /download-android route serves APK cleanly, hides URL behind button & QR, and generates standard ISO-18004 QR codes", async () => {
-  const targetUrl = "https://gen-lang-client-0101998663.web.app/download-android";
+  const targetUrl = "https://wifast-hub.web.app/download-android";
   const matrix = generateDeterministicQrMatrix(targetUrl);
   const n = matrix.length;
-  // 59 UTF-8 bytes fits Version 4-M (33x33)
+  // 43 UTF-8 bytes fits Version 4-M (33x33)
   assert.equal(n, 33);
   // Check top-left 7x7 finder corners and center, plus dark module at (n-8, 8)
   assert.equal(matrix[0][0], true);
@@ -1216,6 +1226,7 @@ test("Android APK /download-android route serves APK cleanly, hides URL behind b
   // Check SVG hides URL when custom ariaLabel is supplied
   const hiddenSvg = renderQrSvg(targetUrl, 196, { ariaLabel: "WiFast Android App Download QR Code" });
   assert.ok(hiddenSvg.includes('aria-label="WiFast Android App Download QR Code"'));
+  assert.ok(!hiddenSvg.includes("wifast-hub.web.app"));
   assert.ok(!hiddenSvg.includes("gen-lang-client-0101998663"));
 
   // Check openAndroidDownloadModal hides URL and Copy Link button

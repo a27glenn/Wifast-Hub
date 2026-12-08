@@ -6,6 +6,7 @@
     }
   ],
   "hosting": {
+    "site": "wifast-hub",
     "public": "web-app/public",
     "ignore": [
       "firebase.json",

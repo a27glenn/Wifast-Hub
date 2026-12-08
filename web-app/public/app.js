@@ -245,6 +245,32 @@ function syncLanguageSelectValues() {
   });
 }
 
+function formatWorkspaceModeShortLabel(mode) {
+  switch (mode) {
+    case "ADMIN":
+      return "Admin";
+    case "MANAGER":
+      return "Operations Manager";
+    case "PARTNER_MANAGER":
+      return "Partner Manager";
+    case "PARTNER_COLLECTOR":
+      return "Collector Staff";
+    case "TECHNICIAN":
+      return "Technician";
+    default:
+      return "Customer";
+  }
+}
+
+function updateUnifiedWorkspaceRoleButton() {
+  if (!dom.reopenRolePickerBtn) return;
+  const label = t("roleBtn");
+  const mode = state?.workspaceMode;
+  dom.reopenRolePickerBtn.textContent = mode
+    ? `🔀 ${label} • ${formatWorkspaceModeShortLabel(mode)}`
+    : `🔀 ${label}`;
+}
+
 function applyLanguageToStaticDom() {
   const code = normalizeLanguageCode(state?.langPref || "en");
   const langMeta = SUPPORTED_LANGUAGES.find((l) => l.code === code) || SUPPORTED_LANGUAGES[0];
@@ -259,6 +285,7 @@ function applyLanguageToStaticDom() {
       ? translateUi("createUserBtn", code)
       : translateUi("hideRegisterBtn", code);
   }
+  updateUnifiedWorkspaceRoleButton();
   syncLanguageSelectValues();
 }
 
@@ -1042,47 +1069,10 @@ function renderSidebarNav() {
 }
 
 function renderRoleSwitcherBar() {
+  // Unified into 1 single topbar button (#reopenRolePickerBtn) that opens the Workspace / Role popup
   if (!dom.roleSwitcherBar) return;
-  const { isAdmin, isManager, isPartnerManager, isPartnerCollector } = state.roleAuth;
-  if (!isAdmin && !isManager && !isPartnerManager && !isPartnerCollector) {
-    dom.roleSwitcherBar.classList.add("hidden");
-    dom.roleSwitcherBar.innerHTML = "";
-    return;
-  }
-
-  const options = [
-    { mode: "CUSTOMER", label: "👤 Customer" },
-    { mode: "TECHNICIAN", label: "👷 Technician" }
-  ];
-  if (isAdmin || isManager) {
-    options.push({ mode: "MANAGER", label: "🧑‍💼 Operations Manager" });
-  }
-  if (isAdmin || isPartnerManager) {
-    options.push({ mode: "PARTNER_MANAGER", label: "📡 Partner Manager" });
-  }
-  if (isAdmin || isPartnerCollector) {
-    options.push({ mode: "PARTNER_COLLECTOR", label: "🪙 Collector Staff" });
-  }
-  if (isAdmin) {
-    options.push({ mode: "ADMIN", label: "🛡️ Admin" });
-  }
-
-  dom.roleSwitcherBar.classList.remove("hidden");
-  dom.roleSwitcherBar.innerHTML = `
-    <span class="small muted" style="font-weight:600;margin-right:4px;">${escapeHtml(t("workspaceLabel"))}</span>
-    ${options
-      .map(
-        (opt) => `
-      <button type="button" class="role-switch-btn ${state.workspaceMode === opt.mode ? "active" : ""}" data-switch-mode="${opt.mode}">
-        ${opt.label}
-      </button>`
-      )
-      .join("")}
-  `;
-
-  dom.roleSwitcherBar.querySelectorAll("[data-switch-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => enterWorkspaceWithMode(btn.dataset.switchMode));
-  });
+  dom.roleSwitcherBar.classList.add("hidden");
+  dom.roleSwitcherBar.innerHTML = "";
 }
 
 function switchTab(tabName) {
@@ -1196,6 +1186,7 @@ async function syncVisitorPresence(statusOverride = null) {
 function updateSidebarAndBadges() {
   renderSidebarNav();
   renderRoleSwitcherBar();
+  updateUnifiedWorkspaceRoleButton();
 
   const name = state.userProfile?.displayName || state.currentUser?.displayName || "WiFast User";
   const email = state.userProfile?.email || state.currentUser?.email || "";
@@ -1210,25 +1201,13 @@ function updateSidebarAndBadges() {
     if (state.roleAuth.myManagerRecord?.status === "PENDING" && !state.roleAuth.isManager && !state.roleAuth.isPartnerManager && !state.roleAuth.isAdmin) {
       dom.roleContextBanner.innerHTML = `
         <div class="banner" style="margin-bottom:14px;">
-          <div class="row-between">
-            <span>⏳ Your <strong>Manager application</strong> (${escapeHtml(email)}) is pending Administrator approval.</span>
-            <button id="switchToCustomerQuickBtn" class="btn btn-outline btn-sm" type="button">Role Status</button>
-          </div>
+          <span>⏳ Your <strong>Manager application</strong> (${escapeHtml(email)}) is pending Administrator approval.</span>
         </div>`;
-      dom.roleContextBanner
-        .querySelector("#switchToCustomerQuickBtn")
-        ?.addEventListener("click", () => reopenRolePicker());
     } else if (mode !== "CUSTOMER" && !state.roleAuth.isAdmin && !state.roleAuth.isManager && !state.roleAuth.isPartnerManager && !state.roleAuth.isPartnerCollector) {
       dom.roleContextBanner.innerHTML = `
         <div class="banner" style="margin-bottom:14px;">
-          <div class="row-between">
-            <span>Signed in as <strong>${escapeHtml(mode)}</strong> (${escapeHtml(name)}). Synced across Web &amp; Android.</span>
-            <button id="switchToCustomerQuickBtn" class="btn btn-outline btn-sm" type="button">Switch Role</button>
-          </div>
+          <span>Signed in as <strong>${escapeHtml(mode)}</strong> (${escapeHtml(name)}). Synced across Web &amp; Android. Use <strong>Workspace / Role</strong> above anytime to switch.</span>
         </div>`;
-      dom.roleContextBanner
-        .querySelector("#switchToCustomerQuickBtn")
-        ?.addEventListener("click", () => reopenRolePicker());
     } else {
       dom.roleContextBanner.innerHTML = "";
     }
@@ -3099,7 +3078,6 @@ function renderProfileTab() {
           <div class="mt-8"><span class="muted">Firestore DB:</span> <span class="mono">${escapeHtml(FIRESTORE_DATABASE_ID)}</span></div>
         </div>
         <div class="row-gap mt-16">
-          <button id="profileRoleSwitchBtn" class="btn btn-outline btn-sm" type="button">Switch Role (Customer / Tech / Manager / Admin)</button>
           ${
             notifPerm !== "granted" && notifPerm !== "unsupported"
               ? `<button id="profileNotifPermBtn" class="btn btn-outline btn-sm" type="button">🔔 Enable Browser Alerts</button>`
@@ -3159,7 +3137,6 @@ function renderProfileTab() {
     });
   });
 
-  panel.querySelector("#profileRoleSwitchBtn")?.addEventListener("click", () => reopenRolePicker());
   panel.querySelector("#profileNotifPermBtn")?.addEventListener("click", () => {
     requestBrowserNotificationPermission();
   });
@@ -4765,11 +4742,23 @@ function reopenRolePicker() {
   closeModal();
   state.rolePickerError = "";
   setNeedsRoleSelection(true);
-  dom.frontStoreView?.classList.add("hidden");
-  dom.workspaceView.classList.add("hidden");
+  // Keep workspace visible behind the popup backdrop if already open; otherwise keep auth/storefront softly behind it
+  const hasWorkspaceOpen = !dom.workspaceView.classList.contains("hidden");
+  const hasAuthOrFrontOpen =
+    !dom.authView.classList.contains("hidden") || !dom.frontStoreView?.classList.contains("hidden");
+  if (!hasWorkspaceOpen && !hasAuthOrFrontOpen) {
+    dom.authView.classList.remove("hidden");
+  }
   dom.rolePickerView.classList.remove("hidden");
   renderRolePicker();
   syncVisitorPresence("ONLINE");
+}
+
+function closeRolePickerPopup() {
+  if (dom.workspaceView.classList.contains("hidden")) return;
+  setNeedsRoleSelection(false);
+  state.rolePickerError = "";
+  dom.rolePickerView.classList.add("hidden");
 }
 
 function isTabValidForMode(tabId, mode) {
@@ -5807,12 +5796,22 @@ function renderRolePicker() {
     ? "Manager"
     : "Authorized Staff Only";
 
+  const canDismissPopup = !dom.workspaceView.classList.contains("hidden");
+  const activeMode = canDismissPopup ? state.workspaceMode : "";
+
   dom.rolePickerCard.innerHTML = `
     <div class="row-between mb-8">
       <span class="pill pill-info">${escapeHtml(t("langLabel"))}</span>
-      <select id="rolePickerLangSelect" class="lang-select" aria-label="Language">
-        ${SUPPORTED_LANGUAGES.map((l) => `<option value="${l.code}" ${state.langPref === l.code ? "selected" : ""}>🌐 ${l.shortLabel} • ${l.label}</option>`).join("")}
-      </select>
+      <div class="row-gap">
+        <select id="rolePickerLangSelect" class="lang-select" aria-label="Language">
+          ${SUPPORTED_LANGUAGES.map((l) => `<option value="${l.code}" ${state.langPref === l.code ? "selected" : ""}>🌐 ${l.shortLabel} • ${l.label}</option>`).join("")}
+        </select>
+        ${
+          canDismissPopup
+            ? `<button id="rolePickerCloseBtn" class="btn btn-outline btn-sm" type="button" aria-label="Close Workspace Picker">✕ Close</button>`
+            : ""
+        }
+      </div>
     </div>
     <div class="auth-hero">
       <img src="/icon.svg" alt="WiFast Repair Hub Logo" class="brand-logo" />
@@ -5823,7 +5822,7 @@ function renderRolePicker() {
       </div>
     </div>
 
-    <p style="margin:0 0 14px;font-weight:600;">${escapeHtml(t("rolePickerPrompt"))}</p>
+    <p id="rolePickerHeading" style="margin:0 0 14px;font-weight:600;">${escapeHtml(t("rolePickerPrompt"))}</p>
 
     ${
       state.rolePickerError
@@ -5832,7 +5831,7 @@ function renderRolePicker() {
     }
 
     <div style="display:flex;flex-direction:column;gap:12px;">
-      <button class="role-card" id="pickRoleCustomer" ${state.roleBusy ? "disabled" : ""} type="button">
+      <button class="role-card ${activeMode === "CUSTOMER" ? "active-workspace" : ""}" id="pickRoleCustomer" ${state.roleBusy ? "disabled" : ""} type="button">
         <div class="role-icon-box">👤</div>
         <div style="flex:1;">
           <div class="row-between">
@@ -5843,7 +5842,7 @@ function renderRolePicker() {
         </div>
       </button>
 
-      <button class="role-card" id="pickRoleTechnician" ${state.roleBusy ? "disabled" : ""} type="button">
+      <button class="role-card ${activeMode === "TECHNICIAN" ? "active-workspace" : ""}" id="pickRoleTechnician" ${state.roleBusy ? "disabled" : ""} type="button">
         <div class="role-icon-box">👷</div>
         <div style="flex:1;">
           <div class="row-between">
@@ -5854,7 +5853,7 @@ function renderRolePicker() {
         </div>
       </button>
 
-      <button class="role-card" id="pickRoleManager" ${state.roleBusy ? "disabled" : ""} type="button">
+      <button class="role-card ${activeMode === "MANAGER" ? "active-workspace" : ""}" id="pickRoleManager" ${state.roleBusy ? "disabled" : ""} type="button">
         <div class="role-icon-box">🧑‍💼</div>
         <div style="flex:1;">
           <div class="row-between">
@@ -5876,7 +5875,7 @@ function renderRolePicker() {
       ${
         isPartnerManager || isAdmin
           ? `
-        <button class="role-card" id="pickRolePartnerManager" ${state.roleBusy ? "disabled" : ""} type="button">
+        <button class="role-card ${activeMode === "PARTNER_MANAGER" ? "active-workspace" : ""}" id="pickRolePartnerManager" ${state.roleBusy ? "disabled" : ""} type="button">
           <div class="role-icon-box">📡</div>
           <div style="flex:1;">
             <div class="row-between">
@@ -5892,7 +5891,7 @@ function renderRolePicker() {
       ${
         isPartnerCollector || isAdmin
           ? `
-        <button class="role-card" id="pickRolePartnerCollector" ${state.roleBusy ? "disabled" : ""} type="button">
+        <button class="role-card ${activeMode === "PARTNER_COLLECTOR" ? "active-workspace" : ""}" id="pickRolePartnerCollector" ${state.roleBusy ? "disabled" : ""} type="button">
           <div class="role-icon-box">🪙</div>
           <div style="flex:1;">
             <div class="row-between">
@@ -5938,7 +5937,7 @@ function renderRolePicker() {
           : ""
       }
 
-      <button class="role-card" id="pickRoleAdmin" ${state.roleBusy ? "disabled" : ""} type="button">
+      <button class="role-card ${activeMode === "ADMIN" ? "active-workspace" : ""}" id="pickRoleAdmin" ${state.roleBusy ? "disabled" : ""} type="button">
         <div class="role-icon-box">🛡️</div>
         <div style="flex:1;">
           <div class="row-between">
@@ -5955,6 +5954,10 @@ function renderRolePicker() {
     </button>
     <p class="muted small mt-12" style="text-align:center;">Protected by WiFast Role-Based Security.</p>
   `;
+
+  dom.rolePickerCard.querySelector("#rolePickerCloseBtn")?.addEventListener("click", () => {
+    closeRolePickerPopup();
+  });
 
   dom.rolePickerCard.querySelector("#rolePickerLangSelect")?.addEventListener("change", (ev) => {
     setLanguagePreference(ev.target.value, true);
@@ -6235,6 +6238,18 @@ async function initApp() {
   dom.modalBackdrop.addEventListener("click", (ev) => {
     if (ev.target === dom.modalBackdrop) {
       closeModal();
+    }
+  });
+
+  dom.rolePickerView?.addEventListener("click", (ev) => {
+    if (ev.target === dom.rolePickerView) {
+      closeRolePickerPopup();
+    }
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && dom.rolePickerView && !dom.rolePickerView.classList.contains("hidden")) {
+      closeRolePickerPopup();
     }
   });
 

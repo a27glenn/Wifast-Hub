@@ -1,5 +1,6 @@
 {
   "hosting": {
+    "site": "wifast-hub",
     "public": "public",
     "ignore": [
       "firebase.json",

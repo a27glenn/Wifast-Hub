@@ -607,6 +607,37 @@ input:focus, select:focus, textarea:focus {
   box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
 }
 
+.role-picker-backdrop {
+  z-index: 950;
+  background: rgba(3, 8, 20, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.role-picker-modal {
+  max-width: 580px;
+  border-radius: 22px;
+  padding: 24px;
+  animation: rolePopupIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.role-card.active-workspace {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.45);
+  background: var(--surface-hover);
+}
+
+@keyframes rolePopupIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .thumb-row {
   display: flex;
   gap: 10px;

@@ -56,6 +56,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="wifast-hub.web.app" />
                 <data android:scheme="https" android:host="wifastrepairhub.web.app" />
                 <data android:scheme="https" android:host="gen-lang-client-0101998663.web.app" />
                 <data android:scheme="https" android:host="gen-lang-client-0101998663.firebaseapp.com" />

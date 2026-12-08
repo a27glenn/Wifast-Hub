@@ -9,8 +9,8 @@ export const FIREBASE_CONFIG = {
 
 export const FIRESTORE_DATABASE_ID = "ai-studio-android-wifastre-e80bcfbd-4fdf-4d3d-a776-5c66dd291b89";
 export const PRIMARY_ADMIN_EMAIL = "a27glenn@gmail.com";
-export const APP_INVITE_BASE_URL = "https://gen-lang-client-0101998663.web.app";
-export const PRODUCT_SHARE_BASE_URL = "https://gen-lang-client-0101998663.web.app/product";
+export const APP_INVITE_BASE_URL = "https://wifast-hub.web.app";
+export const PRODUCT_SHARE_BASE_URL = "https://wifast-hub.web.app/product";
 
 export {
   SUPPORTED_LANGUAGES,

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.semantics.SemanticsActions
@@ -166,6 +167,34 @@ class WiFastMarketplaceTest {
 
         composeRule.onNodeWithTag("post_signin_role_admin").performScrollTo().performClick()
         assertEquals(UserRole.ADMIN, pickedRole)
+    }
+
+    @Test
+    fun `post sign in role picker popup mode displays WiFast logo and dismisses when closed`() {
+        var dismissed = false
+        composeRule.setContent {
+            WiFastTheme {
+                PostSignInRolePickerScreen(
+                    userName = "Glenn Arriesgado",
+                    userEmail = "wifasthub@gmail.com",
+                    isPrimaryAdmin = false,
+                    isCoAdmin = false,
+                    isAdmin = false,
+                    isManager = false,
+                    isBusy = false,
+                    errorMessage = null,
+                    onSelectRole = {},
+                    onSignOut = {},
+                    onDismiss = { dismissed = true },
+                    isPopup = true
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("WiFast Repair Hub Logo").assertIsDisplayed()
+        composeRule.onNodeWithText("Welcome, Glenn Arriesgado").assertIsDisplayed()
+        composeRule.onNodeWithTag("post_signin_close_button").performClick()
+        assertEquals(true, dismissed)
     }
 
     @Test

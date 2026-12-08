@@ -1,6 +1,7 @@
 package com.example.ui.auth
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,24 +11,28 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Engineering
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SupervisedUserCircle
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.model.ManagerRecord
 import com.example.model.ManagerStatus
 import com.example.model.PartnerCollector
@@ -58,7 +63,9 @@ fun PostSignInRolePickerScreen(
     onApplyManager: (displayName: String, phone: String, notes: String) -> Unit = { _, _, _ -> },
     isPartnerCollector: Boolean = false,
     myCollectorRecord: PartnerCollector? = null,
-    onSelectCollectorWorkspace: () -> Unit = {}
+    onSelectCollectorWorkspace: () -> Unit = {},
+    onDismiss: (() -> Unit)? = null,
+    isPopup: Boolean = false
 ) {
     val context = LocalContext.current
     val appLanguage = LocalAppLanguage.current
@@ -69,8 +76,13 @@ fun PostSignInRolePickerScreen(
     var applyNotes by remember(myManagerRecord) { mutableStateOf(myManagerRecord?.notes ?: "") }
     val mgrStatus = myManagerRecord?.status
 
-    Box(
-        modifier = modifier
+    val containerModifier = if (isPopup) {
+        modifier
+            .fillMaxWidth()
+            .widthIn(max = 560.dp)
+            .padding(16.dp)
+    } else {
+        modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
@@ -82,12 +94,29 @@ fun PostSignInRolePickerScreen(
                 )
             )
             .windowInsetsPadding(WindowInsets.safeDrawing)
+    }
+
+    val scrollColumnModifier = if (isPopup) {
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp)
+    } else {
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 20.dp)
+    }
+
+    Surface(
+        modifier = containerModifier,
+        shape = if (isPopup) RoundedCornerShape(24.dp) else RoundedCornerShape(0.dp),
+        color = if (isPopup) MaterialTheme.colorScheme.surface else Color.Transparent,
+        tonalElevation = if (isPopup) 8.dp else 0.dp,
+        shadowElevation = if (isPopup) 16.dp else 0.dp
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+            modifier = scrollColumnModifier,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
@@ -96,12 +125,24 @@ fun PostSignInRolePickerScreen(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     HeaderLanguageSwitcher(
                         currentLanguage = appLanguage,
                         onSelectLanguage = { LanguagePreferences.setLanguage(context, it) }
                     )
+                    if (onDismiss != null) {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("post_signin_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Close Workspace Selector"
+                            )
+                        }
+                    }
                 }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -114,20 +155,21 @@ fun PostSignInRolePickerScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.size(44.dp)
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.size(52.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.VerifiedUser,
-                                        contentDescription = "Google account signed in",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_wifast_foreground),
+                                    contentDescription = "WiFast Repair Hub Logo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(14.dp))
+                                )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

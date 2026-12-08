@@ -46,7 +46,7 @@ export const TRANSLATIONS = {
     liveCloudSync: "Live Cloud Sync",
     signOutBtn: "Sign Out",
     aiAssistantBtn: "✨ AI Assistant",
-    roleBtn: "Role",
+    roleBtn: "Workspace / Role",
     contactAdminFbBtn: "💬 Contact Admin FB",
     workspaceLabel: "Workspace:",
 
@@ -151,7 +151,7 @@ export const TRANSLATIONS = {
     liveCloudSync: "Live Cloud Sync",
     signOutBtn: "Mag-sign Out",
     aiAssistantBtn: "✨ AI Assistant",
-    roleBtn: "Papel",
+    roleBtn: "Workspace / Papel",
     contactAdminFbBtn: "💬 Makipag-ugnay sa Admin FB",
     workspaceLabel: "Workspace:",
 
@@ -256,7 +256,7 @@ export const TRANSLATIONS = {
     liveCloudSync: "Live Cloud Sync",
     signOutBtn: "Mag-sign Out",
     aiAssistantBtn: "✨ AI Assistant",
-    roleBtn: "Papel",
+    roleBtn: "Workspace / Papel",
     contactAdminFbBtn: "💬 Kontaka ang Admin FB",
     workspaceLabel: "Workspace:",
 

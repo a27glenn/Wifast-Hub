@@ -20,8 +20,10 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.SupervisedUserCircle
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,6 +31,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -211,36 +215,14 @@ private fun WiFastAppRoot(deepLinkRefCode: String = "") {
             val myCollectorRecord by viewModel.myCollectorRecord.collectAsStateWithLifecycle()
             val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
-            if (needsRoleSelection) {
-                PostSignInRolePickerScreen(
-                    userName = fallbackName,
-                    userEmail = user.email ?: "",
-                    isPrimaryAdmin = viewModel.isPrimaryAdmin,
-                    isCoAdmin = isCoAdmin,
-                    isAdmin = isAdmin,
-                    isManager = isManager,
-                    isPartnerManager = isPartnerManager,
-                    isBusy = isBusy,
-                    errorMessage = rolePickerError,
-                    onSelectRole = { chosen ->
-                        SignInRolePreferences.setPreferredRole(appContext, chosen)
-                        viewModel.selectPostSignInRole(chosen)
-                    },
-                    onSignOut = {
-                        SignInRolePreferences.setNeedsPostSignInRolePick(appContext, false)
-                        signOutUser(credentialManager = credentialManager, scope = scope)
-                    },
-                    myManagerRecord = myManagerRecord,
-                    onApplyManager = { name, phone, notes ->
-                        viewModel.applyAsManagerFromPicker(name, phone, notes)
-                    },
-                    isPartnerCollector = isPartnerCollector,
-                    myCollectorRecord = myCollectorRecord,
-                    onSelectCollectorWorkspace = {
-                        viewModel.setWorkspaceMode(WorkspaceMode.PARTNER_COLLECTOR)
-                    }
-                )
-            } else {
+            var hasEnteredWorkspace by rememberSaveable(user.uid) { mutableStateOf(!needsRoleSelection) }
+            LaunchedEffect(needsRoleSelection) {
+                if (!needsRoleSelection) {
+                    hasEnteredWorkspace = true
+                }
+            }
+
+            if (hasEnteredWorkspace || !needsRoleSelection) {
                 WiFastMainShell(
                     viewModel = viewModel,
                     onSignOut = {
@@ -252,6 +234,58 @@ private fun WiFastAppRoot(deepLinkRefCode: String = "") {
                         )
                     }
                 )
+            } else {
+                Box(modifier = Modifier.fillMaxSize())
+            }
+
+            if (needsRoleSelection) {
+                Dialog(
+                    onDismissRequest = {
+                        if (hasEnteredWorkspace) {
+                            viewModel.dismissRolePicker()
+                        }
+                    },
+                    properties = DialogProperties(
+                        usePlatformDefaultWidth = false,
+                        dismissOnBackPress = hasEnteredWorkspace,
+                        dismissOnClickOutside = hasEnteredWorkspace
+                    )
+                ) {
+                    PostSignInRolePickerScreen(
+                        userName = fallbackName,
+                        userEmail = user.email ?: "",
+                        isPrimaryAdmin = viewModel.isPrimaryAdmin,
+                        isCoAdmin = isCoAdmin,
+                        isAdmin = isAdmin,
+                        isManager = isManager,
+                        isPartnerManager = isPartnerManager,
+                        isBusy = isBusy,
+                        errorMessage = rolePickerError,
+                        onSelectRole = { chosen ->
+                            SignInRolePreferences.setPreferredRole(appContext, chosen)
+                            viewModel.selectPostSignInRole(chosen)
+                        },
+                        onSignOut = {
+                            SignInRolePreferences.setNeedsPostSignInRolePick(appContext, false)
+                            signOutUser(credentialManager = credentialManager, scope = scope)
+                        },
+                        myManagerRecord = myManagerRecord,
+                        onApplyManager = { name, phone, notes ->
+                            viewModel.applyAsManagerFromPicker(name, phone, notes)
+                        },
+                        isPartnerCollector = isPartnerCollector,
+                        myCollectorRecord = myCollectorRecord,
+                        onSelectCollectorWorkspace = {
+                            viewModel.setWorkspaceMode(WorkspaceMode.PARTNER_COLLECTOR)
+                        },
+                        onDismiss = if (hasEnteredWorkspace) {
+                            { viewModel.dismissRolePicker() }
+                        } else {
+                            null
+                        },
+                        isPopup = true
+                    )
+                }
             }
         }
     }
@@ -549,6 +583,12 @@ private fun WiFastMainShell(
                             onClick = { viewModel.reopenRolePicker() },
                             modifier = Modifier.testTag("switch_role_picker_button")
                         ) {
+                            Icon(
+                                imageVector = Icons.Filled.SwapHoriz,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
                             Text(strings.roleButton)
                         }
                         IconButton(

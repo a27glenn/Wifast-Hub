@@ -879,6 +879,11 @@ class MarketplaceViewModel(
         _needsRoleSelection.value = true
     }
 
+    fun dismissRolePicker() {
+        _rolePickerError.value = null
+        _needsRoleSelection.value = false
+    }
+
     fun setWorkspaceMode(mode: WorkspaceMode) {
         if (mode == WorkspaceMode.ADMIN && !isAdmin.value) {
             postFeedback("Administrator permission required.", isError = true)

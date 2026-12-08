@@ -1015,9 +1015,9 @@ data class PushOutboxEvent(
 
 object AffiliateCodeHelper {
     const val APP_INVITE_BASE_URL =
-        "https://gen-lang-client-0101998663.web.app"
+        "https://wifast-hub.web.app"
     const val PRODUCT_SHARE_BASE_URL =
-        "https://gen-lang-client-0101998663.web.app/product"
+        "https://wifast-hub.web.app/product"
 
     fun generateCodeForUid(uid: String): String {
         val cleaned = uid.filter { it.isLetterOrDigit() }.uppercase()
