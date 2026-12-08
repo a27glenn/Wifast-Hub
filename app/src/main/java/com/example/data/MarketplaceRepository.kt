@@ -417,6 +417,9 @@ class MarketplaceRepository(
     fun observeVisitorSessions(): Flow<List<VisitorSession>> =
         observeQuery("visitor_sessions") { db.collection("visitor_sessions") }
 
+    fun observeAnnouncements(): Flow<List<Announcement>> =
+        observeQuery("announcements") { db.collection("announcements") }
+
     // --- CROSS-ROLE MESSAGING STREAMS ---
     fun observeParticipantConversations(uid: String): Flow<List<DirectConversation>> =
         observeQuery("conversations") {
@@ -3077,8 +3080,11 @@ class MarketplaceRepository(
         notificationBeepPreset: String = "CLASSIC_BEEP",
         notificationBeepFreqHz: Long = 880L,
         notificationBeepDurationMs: Long = 280L,
-        notificationBeepRepeat: Long = 2L,
-        notificationBeepVolume: Long = 80L
+        notificationBeepRepeat: Long = 1L,
+        notificationBeepVolume: Long = 80L,
+        adsenseEnabled: Boolean = false,
+        adsenseClientId: String = "",
+        adsenseSlotId: String = ""
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         return runFirestoreWrite(OperationType.UPDATE, "platform_settings/config") {
@@ -3098,8 +3104,10 @@ class MarketplaceRepository(
             val safePreset = NotificationBeepPreset.fromRaw(notificationBeepPreset)
             val safeFreq = notificationBeepFreqHz.coerceIn(220L, 2400L)
             val safeDur = notificationBeepDurationMs.coerceIn(80L, 1500L)
-            val safeRep = notificationBeepRepeat.coerceIn(1L, 5L)
+            val safeRep = 1L
             val safeVol = notificationBeepVolume.coerceIn(10L, 100L)
+            val safeClientId = AnnouncementHelper.normalizeAdSenseClientId(adsenseClientId)
+            val safeSlotId = AnnouncementHelper.normalizeAdSenseSlotId(adsenseSlotId)
             val batch = db.batch()
             batch.set(
                 db.collection("platform_settings").document("config"),
@@ -3126,6 +3134,9 @@ class MarketplaceRepository(
                     "notificationBeepDurationMs" to safeDur,
                     "notificationBeepRepeat" to safeRep,
                     "notificationBeepVolume" to safeVol,
+                    "adsenseEnabled" to (adsenseEnabled && safeClientId.isNotBlank()),
+                    "adsenseClientId" to safeClientId,
+                    "adsenseSlotId" to safeSlotId,
                     "updatedBy" to uid,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -3161,7 +3172,7 @@ class MarketplaceRepository(
         notificationBeepPreset: String = "CLASSIC_BEEP",
         notificationBeepFreqHz: Long = 880L,
         notificationBeepDurationMs: Long = 280L,
-        notificationBeepRepeat: Long = 2L,
+        notificationBeepRepeat: Long = 1L,
         notificationBeepVolume: Long = 80L
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
@@ -3177,7 +3188,7 @@ class MarketplaceRepository(
             val safePreset = NotificationBeepPreset.fromRaw(notificationBeepPreset)
             val safeFreq = notificationBeepFreqHz.coerceIn(220L, 2400L)
             val safeDur = notificationBeepDurationMs.coerceIn(80L, 1500L)
-            val safeRep = notificationBeepRepeat.coerceIn(1L, 5L)
+            val safeRep = 1L
             val safeVol = notificationBeepVolume.coerceIn(10L, 100L)
 
             val docRef = db.collection("platform_settings").document("config")
@@ -6878,6 +6889,134 @@ class MarketplaceRepository(
                 batch.commit().await()
             }
             toDelete.size
+        }
+    }
+
+    suspend fun adminSaveAdSenseConfig(
+        adsenseEnabled: Boolean,
+        adsenseClientId: String,
+        adsenseSlotId: String,
+        adminName: String
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val safeClientId = AnnouncementHelper.normalizeAdSenseClientId(adsenseClientId)
+        val safeSlotId = AnnouncementHelper.normalizeAdSenseSlotId(adsenseSlotId)
+        if (adsenseEnabled && safeClientId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Enter a valid Google AdSense Publisher ID (e.g., ca-pub-1234567890123456)."))
+        }
+        return runFirestoreWrite(OperationType.UPDATE, "platform_settings/config") {
+            val docRef = db.collection("platform_settings").document("config")
+            val existing = docRef.get().await()
+            val batch = db.batch()
+            if (!existing.exists()) {
+                batch.set(
+                    docRef,
+                    mapOf(
+                        "commissionRatePercent" to 20L,
+                        "paymentMethods" to listOf("Cash", "GCash", "Bank Transfer"),
+                        "requireCustomerQuotationApproval" to true,
+                        "gcashMerchantName" to "WiFast Network Philippines",
+                        "gcashMerchantNumber" to "",
+                        "facebookPageUrl" to "https://www.facebook.com/WiFastRepairHub",
+                        "appInviteBaseUrl" to AffiliateCodeHelper.APP_INVITE_BASE_URL,
+                        "productShareBaseUrl" to AffiliateCodeHelper.PRODUCT_SHARE_BASE_URL,
+                        "adsenseEnabled" to adsenseEnabled,
+                        "adsenseClientId" to safeClientId,
+                        "adsenseSlotId" to safeSlotId,
+                        "notificationBeepRepeat" to 1L,
+                        "updatedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.update(
+                    docRef,
+                    mapOf(
+                        "adsenseEnabled" to adsenseEnabled,
+                        "adsenseClientId" to safeClientId,
+                        "adsenseSlotId" to safeSlotId,
+                        "updatedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.set(
+                db.collection("audit_logs").document(),
+                mapOf(
+                    "actorId" to uid,
+                    "actorName" to adminName.ifBlank { "Admin" }.take(80),
+                    "actorRole" to UserRole.ADMIN.name,
+                    "action" to "COMMISSION_RATE_CHANGED",
+                    "targetType" to "SETTINGS",
+                    "targetId" to "config",
+                    "summary" to "Google AdSense ${if (adsenseEnabled) "ENABLED ($safeClientId)" else "REMOVED"}".take(500),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+        }
+    }
+
+    suspend fun adminSendAnnouncement(
+        title: String,
+        message: String,
+        targetRoles: List<String>,
+        adminName: String
+    ): Result<String> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val cleanTitle = title.trim().take(120)
+        val cleanMsg = message.trim().take(600)
+        if (cleanTitle.length < 2) {
+            return Result.failure(IllegalArgumentException("Announcement title must be at least 2 characters."))
+        }
+        if (cleanMsg.length < 3) {
+            return Result.failure(IllegalArgumentException("Announcement message must be at least 3 characters."))
+        }
+        val cleanTargets = targetRoles
+            .map { it.trim().uppercase() }
+            .filter { it in setOf("CUSTOMER", "TECHNICIAN", "MANAGER") }
+            .distinct()
+            .ifEmpty { listOf("CUSTOMER", "TECHNICIAN", "MANAGER") }
+
+        return runFirestoreWrite(OperationType.CREATE, "announcements") {
+            val annRef = db.collection("announcements").document()
+            val batch = db.batch()
+            batch.set(
+                annRef,
+                mapOf(
+                    "title" to cleanTitle,
+                    "message" to cleanMsg,
+                    "targetRoles" to cleanTargets,
+                    "active" to true,
+                    "sentByUid" to uid,
+                    "sentByName" to adminName.ifBlank { "WiFast Admin" }.take(80),
+                    "createdAtMillis" to System.currentTimeMillis(),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                db.collection("audit_logs").document(),
+                mapOf(
+                    "actorId" to uid,
+                    "actorName" to adminName.ifBlank { "Admin" }.take(80),
+                    "actorRole" to UserRole.ADMIN.name,
+                    "action" to "ADMIN_ANNOUNCEMENT_SENT",
+                    "targetType" to "ANNOUNCEMENT",
+                    "targetId" to annRef.id,
+                    "summary" to "Broadcasted announcement '$cleanTitle' to ${cleanTargets.joinToString(", ")}".take(500),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            annRef.id
+        }
+    }
+
+    suspend fun adminDeleteAnnouncement(announcementId: String): Result<Unit> {
+        val cleanId = announcementId.trim()
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Missing announcement ID"))
+        return runFirestoreWrite(OperationType.DELETE, "announcements/$cleanId") {
+            db.collection("announcements").document(cleanId).delete().await()
         }
     }
 

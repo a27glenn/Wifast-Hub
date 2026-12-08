@@ -69,6 +69,8 @@ import {
   shouldReturnJobToOpenOnScheduleChange,
   resolvePartnerAssignmentForArea,
   getEffectiveVisitorState,
+  normalizeAdSenseClientId,
+  normalizeAdSenseSlotId,
   PISOWIFI_PARTNER_AGREEMENT_TEXT
 } from "./shared-logic.mjs";
 
@@ -626,7 +628,10 @@ function normalizePlatformSettingsDoc(data) {
   return {
     ...data,
     appInviteBaseUrl: normalizeBrowserUrl(data.appInviteBaseUrl, APP_INVITE_BASE_URL),
-    productShareBaseUrl: normalizeBrowserUrl(data.productShareBaseUrl, PRODUCT_SHARE_BASE_URL)
+    productShareBaseUrl: normalizeBrowserUrl(data.productShareBaseUrl, PRODUCT_SHARE_BASE_URL),
+    adsenseEnabled: Boolean(data.adsenseEnabled),
+    adsenseClientId: String(data.adsenseClientId || "").trim(),
+    adsenseSlotId: String(data.adsenseSlotId || "").trim()
   };
 }
 
@@ -728,6 +733,12 @@ export function subscribeCustomerWorkspace(uid, handlers) {
   unsubs.push(
     onSnapshot(collection(db, "branches"), (snap) => {
       handlers.onBranches?.(mapSnapshotList(snap));
+    }, handlers.onError)
+  );
+
+  unsubs.push(
+    onSnapshot(collection(db, "announcements"), (snap) => {
+      handlers.onAnnouncements?.(mapSnapshotList(snap));
     }, handlers.onError)
   );
 
@@ -3348,7 +3359,7 @@ export async function saveManagerOperationalSettings(
     notificationBeepPreset,
     notificationBeepFreqHz,
     notificationBeepDurationMs,
-    notificationBeepRepeat,
+    notificationBeepRepeat: 1,
     notificationBeepVolume
   });
 
@@ -3794,7 +3805,10 @@ export async function adminSavePlatformSettings(
     notificationBeepFreqHz,
     notificationBeepDurationMs,
     notificationBeepRepeat,
-    notificationBeepVolume
+    notificationBeepVolume,
+    adsenseEnabled,
+    adsenseClientId,
+    adsenseSlotId
   },
   adminName
 ) {
@@ -3808,12 +3822,27 @@ export async function adminSavePlatformSettings(
     notificationBeepPreset,
     notificationBeepFreqHz,
     notificationBeepDurationMs,
-    notificationBeepRepeat,
+    notificationBeepRepeat: 1,
     notificationBeepVolume
   });
 
+  const cfgRef = doc(db, "platform_settings", "config");
+  const existingSnap = await getDoc(cfgRef);
+  const existingData = existingSnap.exists() ? existingSnap.data() : {};
+  const finalAdSenseEnabled =
+    adsenseEnabled !== undefined ? Boolean(adsenseEnabled) : Boolean(existingData.adsenseEnabled);
+  const rawClientInput =
+    adsenseClientId !== undefined ? String(adsenseClientId || "").trim() : String(existingData.adsenseClientId || "").trim();
+  const normalizedClient = rawClientInput ? normalizeAdSenseClientId(rawClientInput) : "";
+  if (rawClientInput && !normalizedClient) {
+    throw new Error("AdSense Publisher Client ID must look like ca-pub-1234567890123456.");
+  }
+  const rawSlotInput =
+    adsenseSlotId !== undefined ? String(adsenseSlotId || "").trim() : String(existingData.adsenseSlotId || "").trim();
+  const normalizedSlot = rawSlotInput ? normalizeAdSenseSlotId(rawSlotInput) : "";
+
   const batch = writeBatch(db);
-  batch.set(doc(db, "platform_settings", "config"), {
+  batch.set(cfgRef, {
     commissionRatePercent: safeRate,
     paymentMethods: cleanMethods,
     requireCustomerQuotationApproval: Boolean(requireCustomerQuotationApproval),
@@ -3834,8 +3863,11 @@ export async function adminSavePlatformSettings(
     notificationBeepPreset: beep.preset,
     notificationBeepFreqHz: beep.freqHz,
     notificationBeepDurationMs: beep.durationMs,
-    notificationBeepRepeat: beep.repeat,
+    notificationBeepRepeat: 1,
     notificationBeepVolume: beep.volume,
+    adsenseEnabled: finalAdSenseEnabled,
+    adsenseClientId: normalizedClient.slice(0, 64),
+    adsenseSlotId: normalizedSlot.slice(0, 64),
     updatedBy: uid,
     updatedAt: serverTimestamp()
   });
@@ -3846,10 +3878,117 @@ export async function adminSavePlatformSettings(
     action: "COMMISSION_RATE_CHANGED",
     targetType: "SETTINGS",
     targetId: "config",
-    summary: `Platform settings saved: commission=${safeRate}%, beep=${beep.preset}`.slice(0, 500),
+    summary: `Platform settings saved: commission=${safeRate}%, adsense=${finalAdSenseEnabled ? "ON" : "REMOVED"}`.slice(0, 500),
     createdAt: serverTimestamp()
   });
   await batch.commit();
+}
+
+export async function adminSaveAdSenseConfig(
+  { adsenseEnabled, adsenseClientId = "", adsenseSlotId = "" },
+  adminName = "Admin"
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Not signed in.");
+  const rawClient = String(adsenseClientId || "").trim();
+  const normalizedClient = rawClient ? normalizeAdSenseClientId(rawClient) : "";
+  if (rawClient && !normalizedClient) {
+    throw new Error("AdSense Publisher Client ID must look like ca-pub-1234567890123456.");
+  }
+  const rawSlot = String(adsenseSlotId || "").trim();
+  const normalizedSlot = rawSlot ? normalizeAdSenseSlotId(rawSlot) : "";
+
+  const cfgRef = doc(db, "platform_settings", "config");
+  const snap = await getDoc(cfgRef);
+  const existing = snap.exists() ? snap.data() : {};
+  const batch = writeBatch(db);
+  if (!snap.exists()) {
+    batch.set(cfgRef, {
+      commissionRatePercent: 20,
+      paymentMethods: ["Cash", "GCash", "Bank Transfer"],
+      requireCustomerQuotationApproval: true,
+      gcashMerchantName: "WiFast Network Philippines",
+      gcashMerchantNumber: "",
+      facebookPageUrl: "https://www.facebook.com/WiFastRepairHub",
+      appInviteBaseUrl: APP_INVITE_BASE_URL,
+      productShareBaseUrl: PRODUCT_SHARE_BASE_URL,
+      adsenseEnabled: Boolean(adsenseEnabled),
+      adsenseClientId: normalizedClient.slice(0, 64),
+      adsenseSlotId: normalizedSlot.slice(0, 64),
+      updatedBy: uid,
+      updatedAt: serverTimestamp()
+    });
+  } else {
+    batch.update(cfgRef, {
+      adsenseEnabled: Boolean(adsenseEnabled),
+      adsenseClientId: (normalizedClient || String(existing.adsenseClientId || "")).slice(0, 64),
+      adsenseSlotId: (adsenseSlotId !== undefined ? normalizedSlot : String(existing.adsenseSlotId || "")).slice(0, 64),
+      updatedBy: uid,
+      updatedAt: serverTimestamp()
+    });
+  }
+  batch.set(doc(collection(db, "audit_logs")), {
+    actorId: uid,
+    actorName: String(adminName || "Admin").slice(0, 80),
+    actorRole: "ADMIN",
+    action: Boolean(adsenseEnabled) ? "ADSENSE_RETURNED" : "ADSENSE_REMOVED",
+    targetType: "SETTINGS",
+    targetId: "config",
+    summary: Boolean(adsenseEnabled)
+      ? `Google AdSense returned/enabled (${normalizedClient || existing.adsenseClientId || "no client ID"})`.slice(0, 500)
+      : "Google AdSense removed from website by Admin".slice(0, 500),
+    createdAt: serverTimestamp()
+  });
+  await batch.commit();
+}
+
+export async function adminSendAnnouncement(
+  { title, message, targetRoles = ["CUSTOMER", "TECHNICIAN", "MANAGER"] },
+  adminName = "Admin"
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Not signed in.");
+  const cleanTitle = String(title || "").trim().slice(0, 120);
+  const cleanMsg = String(message || "").trim().slice(0, 600);
+  if (cleanTitle.length < 2) throw new Error("Announcement title must be at least 2 characters.");
+  if (cleanMsg.length < 2) throw new Error("Announcement message must be at least 2 characters.");
+  const allowedTargets = new Set(["CUSTOMER", "TECHNICIAN", "MANAGER", "ADMIN", "ALL"]);
+  const cleanTargets = (Array.isArray(targetRoles) ? targetRoles : [])
+    .map((r) => String(r || "").trim().toUpperCase())
+    .filter((r) => allowedTargets.has(r));
+  const finalTargets = cleanTargets.length > 0 ? cleanTargets : ["CUSTOMER", "TECHNICIAN", "MANAGER"];
+
+  const annRef = doc(collection(db, "announcements"));
+  const batch = writeBatch(db);
+  batch.set(annRef, {
+    title: cleanTitle,
+    message: cleanMsg,
+    targetRoles: finalTargets,
+    senderId: uid,
+    senderName: String(adminName || "Admin").trim().slice(0, 80) || "Admin",
+    active: true,
+    createdAtMillis: Date.now(),
+    createdAt: serverTimestamp()
+  });
+  batch.set(doc(collection(db, "audit_logs")), {
+    actorId: uid,
+    actorName: String(adminName || "Admin").slice(0, 80),
+    actorRole: "ADMIN",
+    action: "ANNOUNCEMENT_BROADCAST",
+    targetType: "ANNOUNCEMENT",
+    targetId: annRef.id,
+    summary: `Announcement broadcast: ${cleanTitle} (${finalTargets.join(", ")})`.slice(0, 500),
+    createdAt: serverTimestamp()
+  });
+  await batch.commit();
+  return annRef.id;
+}
+
+export async function adminDeleteAnnouncement(announcementId) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error("Not signed in.");
+  if (!announcementId) return;
+  await deleteDoc(doc(db, "announcements", announcementId));
 }
 
 export async function adminResetEarnings(adminName) {

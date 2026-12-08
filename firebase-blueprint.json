@@ -38,6 +38,9 @@
         "notificationBeepDurationMs": { "type": "integer" },
         "notificationBeepRepeat": { "type": "integer" },
         "notificationBeepVolume": { "type": "integer" },
+        "adsenseEnabled": { "type": "boolean" },
+        "adsenseClientId": { "type": "string" },
+        "adsenseSlotId": { "type": "string" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -783,6 +786,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "active", "sortOrder", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Real-time admin broadcast announcement pop-up shown to all customers, technicians, and managers.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "targetRoles": { "type": "array" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "targetRoles", "senderId", "senderName", "active", "createdAtMillis", "createdAt"]
     }
   },
   "firestore": {
@@ -945,6 +964,10 @@
     "/visitor_sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/VisitorSession" },
       "description": "Real-time visitor presence and active surface tracking for Admin Dashboard monitoring."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Real-time admin announcement broadcasts popped up on Customer, Technician, and Manager screens."
     }
   }
 }

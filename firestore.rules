@@ -136,6 +136,7 @@ service cloud.firestore {
                'affiliateRepairPercent', 'affiliateProductPercent', 'affiliateAppBonusCentavos',
                'notificationBeepEnabled', 'notificationBeepPreset', 'notificationBeepFreqHz',
                'notificationBeepDurationMs', 'notificationBeepRepeat', 'notificationBeepVolume',
+               'adsenseEnabled', 'adsenseClientId', 'adsenseSlotId',
                'updatedBy', 'updatedAt'
              ]) &&
              data.commissionRatePercent is int && data.commissionRatePercent >= 0 && data.commissionRatePercent <= 50 &&
@@ -161,6 +162,9 @@ service cloud.firestore {
              (!('notificationBeepDurationMs' in data) || (data.notificationBeepDurationMs is int && data.notificationBeepDurationMs >= 80 && data.notificationBeepDurationMs <= 1500)) &&
              (!('notificationBeepRepeat' in data) || (data.notificationBeepRepeat is int && data.notificationBeepRepeat >= 1 && data.notificationBeepRepeat <= 5)) &&
              (!('notificationBeepVolume' in data) || (data.notificationBeepVolume is int && data.notificationBeepVolume >= 10 && data.notificationBeepVolume <= 100)) &&
+             (!('adsenseEnabled' in data) || data.adsenseEnabled is bool) &&
+             (!('adsenseClientId' in data) || (data.adsenseClientId is string && data.adsenseClientId.size() <= 64)) &&
+             (!('adsenseSlotId' in data) || (data.adsenseSlotId is string && data.adsenseSlotId.size() <= 64)) &&
              data.updatedBy is string && data.updatedBy.size() <= 128 &&
              isValidTimestamp(data.updatedAt);
     }
@@ -972,6 +976,25 @@ service cloud.firestore {
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll([
+               'title', 'message', 'targetRoles', 'senderId', 'senderName',
+               'active', 'createdAtMillis', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'title', 'message', 'targetRoles', 'senderId', 'senderName',
+               'active', 'createdAtMillis', 'createdAt'
+             ]) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 600 &&
+             data.targetRoles is list && data.targetRoles.size() >= 1 && data.targetRoles.size() <= 10 &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.active is bool &&
+             data.createdAtMillis is int && data.createdAtMillis > 0 &&
+             isValidTimestamp(data.createdAt);
     }
 
     // --- COLLECTIONS ---
@@ -2315,6 +2338,18 @@ service cloud.firestore {
                        );
       allow delete: if isValidId(sessionId) &&
                        (isAdmin() || (isSignedIn() && existing().visitorUid == request.auth.uid));
+    }
+
+    match /announcements/{announcementId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(announcementId) && isAdmin() &&
+                       isValidAnnouncement(incoming()) &&
+                       incoming().senderId == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(announcementId) && isAdmin() &&
+                       isValidAnnouncement(incoming()) &&
+                       incoming().senderId == existing().senderId &&
+                       incoming().createdAt == existing().createdAt;
+      allow delete: if isSignedIn() && isValidId(announcementId) && isAdmin();
     }
   }
 }

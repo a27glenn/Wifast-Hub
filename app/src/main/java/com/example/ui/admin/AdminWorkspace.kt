@@ -69,7 +69,11 @@ fun AdminWorkspace(
     pisoWifiPartners: List<PisoWifiPartner> = emptyList(),
     partnerDepartments: List<PartnerDepartment> = emptyList(),
     visitorSessions: List<VisitorSession> = emptyList(),
-    onClearOfflineVisitors: () -> Unit = {}
+    onClearOfflineVisitors: () -> Unit = {},
+    announcements: List<Announcement> = emptyList(),
+    onSendAnnouncement: (title: String, message: String, targetRoles: List<String>) -> Unit = { _, _, _ -> },
+    onDeleteAnnouncement: (String) -> Unit = {},
+    onSaveAdSenseConfig: (enabled: Boolean, clientId: String, slotId: String) -> Unit = { _, _, _ -> }
 ) {
     val completedStatuses = listOf(
         JobStatus.COMPLETED.name,
@@ -162,7 +166,12 @@ fun AdminWorkspace(
                 pendingCollectorsCount = partnerCollectors.count { it.isPending },
                 visitorSessions = visitorSessions,
                 isBusy = isBusy,
-                onClearOfflineVisitors = onClearOfflineVisitors
+                onClearOfflineVisitors = onClearOfflineVisitors,
+                settings = settings,
+                announcements = announcements,
+                onSendAnnouncement = onSendAnnouncement,
+                onDeleteAnnouncement = onDeleteAnnouncement,
+                onSaveAdSenseConfig = onSaveAdSenseConfig
             )
             1 -> AdminTechniciansTab(viewModel, technicians, jobs, ledger, isBusy)
             2 -> AdminRepairsTab(viewModel, activeJobs, technicians, departments, isBusy, onOpenJob)
@@ -288,7 +297,12 @@ private fun AdminOverviewTab(
     pendingCollectorsCount: Int = 0,
     visitorSessions: List<VisitorSession> = emptyList(),
     isBusy: Boolean = false,
-    onClearOfflineVisitors: () -> Unit = {}
+    onClearOfflineVisitors: () -> Unit = {},
+    settings: PlatformSettings = PlatformSettings(),
+    announcements: List<Announcement> = emptyList(),
+    onSendAnnouncement: (title: String, message: String, targetRoles: List<String>) -> Unit = { _, _, _ -> },
+    onDeleteAnnouncement: (String) -> Unit = {},
+    onSaveAdSenseConfig: (enabled: Boolean, clientId: String, slotId: String) -> Unit = { _, _, _ -> }
 ) {
     val totalCustomers = users.count { it.role == UserRole.CUSTOMER.name }
     val pendingTechs = technicians.count { it.approvalStatus == TechApprovalStatus.PENDING.name }
@@ -318,7 +332,7 @@ private fun AdminOverviewTab(
     ) {
         item {
             Text("WiFast Operations Dashboard", style = MaterialTheme.typography.headlineSmall)
-            Text("Real-time marketplace metrics, live visitors, commission revenue, and governance.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Real-time marketplace metrics, live visitors, broadcast announcements, Google AdSense control, and governance.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -354,12 +368,283 @@ private fun AdminOverviewTab(
             }
         }
         item {
+            AdminAnnouncementBroadcastCard(
+                announcements = announcements,
+                isBusy = isBusy,
+                onSendAnnouncement = onSendAnnouncement,
+                onDeleteAnnouncement = onDeleteAnnouncement
+            )
+        }
+        item {
+            AdminGoogleAdSenseControlCard(
+                settings = settings,
+                isBusy = isBusy,
+                onSaveAdSenseConfig = onSaveAdSenseConfig
+            )
+        }
+        item {
             RealtimeVisitorsMonitorCard(
                 visitorSessions = visitorSessions,
                 nowMillis = nowMillis,
                 isBusy = isBusy,
                 onClearOffline = onClearOfflineVisitors
             )
+        }
+    }
+}
+
+@Composable
+fun AdminAnnouncementBroadcastCard(
+    announcements: List<Announcement>,
+    isBusy: Boolean,
+    onSendAnnouncement: (title: String, message: String, targetRoles: List<String>) -> Unit,
+    onDeleteAnnouncement: (String) -> Unit
+) {
+    var titleInput by remember { mutableStateOf("") }
+    var messageInput by remember { mutableStateOf("") }
+    var targetCustomer by remember { mutableStateOf(true) }
+    var targetTech by remember { mutableStateOf(true) }
+    var targetManager by remember { mutableStateOf(true) }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = CardDefaults.outlinedCardBorder(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_announcement_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Filled.Campaign, contentDescription = null, tint = WiFastBlue)
+                Column {
+                    Text(
+                        text = "Broadcast Announcement Pop-Up",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Pops up on Customer, Technician & Manager screens within 5s and disappears automatically after 5s.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = titleInput,
+                onValueChange = { titleInput = it.take(120) },
+                label = { Text("Announcement Title *") },
+                placeholder = { Text("e.g., System Notice / Holiday Promo") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_ann_title_input")
+            )
+            OutlinedTextField(
+                value = messageInput,
+                onValueChange = { messageInput = it.take(600) },
+                label = { Text("Announcement Message *") },
+                placeholder = { Text("Write a clear broadcast message for Customers, Technicians & Managers...") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_ann_message_input")
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = targetCustomer,
+                    onClick = { targetCustomer = !targetCustomer },
+                    label = { Text("Customers") },
+                    modifier = Modifier.testTag("ann_target_customer")
+                )
+                FilterChip(
+                    selected = targetTech,
+                    onClick = { targetTech = !targetTech },
+                    label = { Text("Technicians") },
+                    modifier = Modifier.testTag("ann_target_technician")
+                )
+                FilterChip(
+                    selected = targetManager,
+                    onClick = { targetManager = !targetManager },
+                    label = { Text("Managers") },
+                    modifier = Modifier.testTag("ann_target_manager")
+                )
+            }
+            val selectedTargets = buildList {
+                if (targetCustomer) add("CUSTOMER")
+                if (targetTech) add("TECHNICIAN")
+                if (targetManager) add("MANAGER")
+            }
+            Button(
+                onClick = {
+                    val t = titleInput.trim()
+                    val m = messageInput.trim()
+                    if (t.length >= 2 && m.length >= 3 && selectedTargets.isNotEmpty()) {
+                        onSendAnnouncement(t, m, selectedTargets)
+                        titleInput = ""
+                        messageInput = ""
+                    }
+                },
+                enabled = !isBusy && titleInput.trim().length >= 2 && messageInput.trim().length >= 3 && selectedTargets.isNotEmpty(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("admin_ann_send_button")
+            ) {
+                Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Send 5s Pop-Up Announcement")
+            }
+
+            if (announcements.isNotEmpty()) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    text = "Recent Announcements (${announcements.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                announcements.take(5).forEach { ann ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(ann.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                                Text(ann.message, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = "Targets: ${ann.targetRoles.joinToString(", ")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDeleteAnnouncement(ann.id) },
+                                enabled = !isBusy
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Delete announcement", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminGoogleAdSenseControlCard(
+    settings: PlatformSettings,
+    isBusy: Boolean,
+    onSaveAdSenseConfig: (enabled: Boolean, clientId: String, slotId: String) -> Unit
+) {
+    var clientInput by remember(settings.adsenseClientId) { mutableStateOf(settings.adsenseClientId) }
+    var slotInput by remember(settings.adsenseSlotId) { mutableStateOf(settings.adsenseSlotId) }
+    val normalizedClient = AnnouncementHelper.normalizeAdSenseClientId(clientInput)
+    val isCurrentlyActive = settings.adsenseEnabled && settings.adsenseClientId.isNotBlank()
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = CardDefaults.outlinedCardBorder(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_adsense_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Filled.MonetizationOn, contentDescription = null, tint = WiFastEmerald)
+                    Column {
+                        Text(
+                            text = "Google AdSense (Web Hub Control)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Remove or return Google AdSense ads on wifast-hub.web.app immediately.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                GenericStatusBadge(
+                    label = if (isCurrentlyActive) "ACTIVE / SHOWN" else "REMOVED",
+                    tone = if (isCurrentlyActive) BadgeTone.SUCCESS else BadgeTone.WARNING
+                )
+            }
+            OutlinedTextField(
+                value = clientInput,
+                onValueChange = { clientInput = it.take(64) },
+                label = { Text("Google AdSense Client ID") },
+                placeholder = { Text("ca-pub-XXXXXXXXXXXXXXXX") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_adsense_client_input")
+            )
+            OutlinedTextField(
+                value = slotInput,
+                onValueChange = { slotInput = it.filter { ch -> ch.isDigit() }.take(32) },
+                label = { Text("Ad Unit Slot ID (Optional)") },
+                placeholder = { Text("e.g., 1234567890") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_adsense_slot_input")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { onSaveAdSenseConfig(true, clientInput.trim(), slotInput.trim()) },
+                    enabled = !isBusy && normalizedClient.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_adsense_return_button")
+                ) {
+                    Text("Return / Enable AdSense")
+                }
+                OutlinedButton(
+                    onClick = { onSaveAdSenseConfig(false, clientInput.trim(), slotInput.trim()) },
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_adsense_remove_button")
+                ) {
+                    Text("Remove AdSense")
+                }
+            }
         }
     }
 }
@@ -1323,15 +1608,15 @@ private fun AdminFinanceTab(
                             if (preset != NotificationBeepPreset.CUSTOM) {
                                 beepFreqInput = preset.defaultFreqHz.toString()
                                 beepDurationInput = preset.defaultDurationMs.toString()
-                                beepRepeatInput = preset.defaultRepeat.toString()
+                                beepRepeatInput = "1"
                             }
                         },
                         freqInput = beepFreqInput,
                         onFreqChange = { beepFreqInput = it },
                         durationInput = beepDurationInput,
                         onDurationChange = { beepDurationInput = it },
-                        repeatInput = beepRepeatInput,
-                        onRepeatChange = { beepRepeatInput = it },
+                        repeatInput = "1",
+                        onRepeatChange = { beepRepeatInput = "1" },
                         volumeInput = beepVolumeInput,
                         onVolumeChange = { beepVolumeInput = it },
                         onTestBeep = {
@@ -1339,7 +1624,7 @@ private fun AdminFinanceTab(
                                 preset = NotificationBeepPreset.fromRaw(beepPreset),
                                 freqHz = beepFreqInput.toIntOrNull() ?: 880,
                                 durationMs = beepDurationInput.toIntOrNull() ?: 280,
-                                repeat = beepRepeatInput.toIntOrNull() ?: 2,
+                                repeat = 1,
                                 volumePercent = beepVolumeInput.toIntOrNull() ?: 80
                             )
                         }
@@ -1378,7 +1663,7 @@ private fun AdminFinanceTab(
                                 notificationBeepPreset = beepPreset,
                                 notificationBeepFreqHz = (beepFreqInput.toLongOrNull() ?: 880L).coerceIn(220L, 2400L),
                                 notificationBeepDurationMs = (beepDurationInput.toLongOrNull() ?: 280L).coerceIn(80L, 1500L),
-                                notificationBeepRepeat = (beepRepeatInput.toLongOrNull() ?: 2L).coerceIn(1L, 5L),
+                                notificationBeepRepeat = 1L,
                                 notificationBeepVolume = (beepVolumeInput.toLongOrNull() ?: 80L).coerceIn(10L, 100L)
                             )
                         },

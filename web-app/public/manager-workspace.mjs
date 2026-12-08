@@ -1759,10 +1759,10 @@ export function renderManagerAnalyticsTab(panel, ctx) {
         <label>Affiliate Flat Bonus (₱) <input id="msAffFlat" type="number" step="0.01" min="0" value="${(Number(cfg.affiliateFlatCommissionCentavos ?? 5000) / 100).toFixed(2)}" /></label>
       </div>
 
-      <h3 class="mt-16">🔊 Notification Beep Sound Settings (Web &amp; Android)</h3>
+      <h3 class="mt-16">🔊 Notification Beep Sound Settings (Once Only • No Repeat)</h3>
       <label class="mt-8" style="flex-direction:row;align-items:center;gap:8px;">
         <input id="msBeepEnabled" type="checkbox" style="width:auto;" ${beep.enabled ? "checked" : ""} />
-        Play real-time audio beep on incoming alerts &amp; dispatch notifications
+        Play single audio beep once on incoming alerts &amp; dispatch notifications
       </label>
       <div class="form-grid mt-8">
         <label>
@@ -1775,7 +1775,7 @@ export function renderManagerAnalyticsTab(panel, ctx) {
         </label>
         <label>Tone Frequency (220–2400 Hz) <input id="msBeepFreq" type="number" min="220" max="2400" value="${escapeHtml(beep.freqHz)}" /></label>
         <label>Beep Duration (80–1500 ms) <input id="msBeepDur" type="number" min="80" max="1500" value="${escapeHtml(beep.durationMs)}" /></label>
-        <label>Repeat Count (1–5) <input id="msBeepRepeat" type="number" min="1" max="5" value="${escapeHtml(beep.repeat)}" /></label>
+        <label>Sound Repeat <input id="msBeepRepeat" type="number" min="1" max="1" value="1" readonly title="Alerts always sound once only" /></label>
         <label>Volume (10–100%) <input id="msBeepVol" type="number" min="10" max="100" value="${escapeHtml(beep.volume)}" /></label>
       </div>
 
@@ -1871,7 +1871,7 @@ export function renderManagerAnalyticsTab(panel, ctx) {
     if (presetCfg && ev.target.value !== "CUSTOM") {
       panel.querySelector("#msBeepFreq").value = String(presetCfg.freqHz);
       panel.querySelector("#msBeepDur").value = String(presetCfg.durationMs);
-      panel.querySelector("#msBeepRepeat").value = String(presetCfg.repeat);
+      panel.querySelector("#msBeepRepeat").value = "1";
     }
   });
   panel.querySelector("#msTestBeepBtn")?.addEventListener("click", () => {
@@ -1880,7 +1880,7 @@ export function renderManagerAnalyticsTab(panel, ctx) {
       notificationBeepPreset: panel.querySelector("#msBeepPreset").value,
       notificationBeepFreqHz: Number(panel.querySelector("#msBeepFreq").value),
       notificationBeepDurationMs: Number(panel.querySelector("#msBeepDur").value),
-      notificationBeepRepeat: Number(panel.querySelector("#msBeepRepeat").value),
+      notificationBeepRepeat: 1,
       notificationBeepVolume: Number(panel.querySelector("#msBeepVol").value)
     });
   });
@@ -1903,7 +1903,7 @@ export function renderManagerAnalyticsTab(panel, ctx) {
           notificationBeepPreset: panel.querySelector("#msBeepPreset").value,
           notificationBeepFreqHz: Number(panel.querySelector("#msBeepFreq").value || 880),
           notificationBeepDurationMs: Number(panel.querySelector("#msBeepDur").value || 280),
-          notificationBeepRepeat: Number(panel.querySelector("#msBeepRepeat").value || 2),
+          notificationBeepRepeat: 1,
           notificationBeepVolume: Number(panel.querySelector("#msBeepVol").value || 80)
         },
         ctx.getActorName()

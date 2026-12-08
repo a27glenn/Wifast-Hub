@@ -11,6 +11,7 @@ import {
   formatRelativeLastSeen,
   formatVisitorSurfaceLabel,
   getEffectiveVisitorState,
+  normalizeAdSenseConfig,
   normalizeBeepConfig,
   parsePesosToCentavos,
   resolveManagerType,
@@ -20,6 +21,7 @@ import {
 import {
   adminApprovePartnerCollector,
   adminClearOfflineVisitors,
+  adminDeleteAnnouncement,
   adminDeleteCoAdmin,
   adminDeleteManager,
   adminDeleteRepairCategory,
@@ -28,11 +30,13 @@ import {
   adminResetEarnings,
   adminResetHistory,
   adminResolveDispute,
+  adminSaveAdSenseConfig,
   adminSaveCoAdmin,
   adminSaveManager,
   adminSavePlatformSettings,
   adminSaveRepairCategory,
   adminSegregatePisoWifiPartner,
+  adminSendAnnouncement,
   adminVerifyPayment,
   deletePartnerCollector,
   processAffiliatePayout,
@@ -229,6 +233,10 @@ function renderAdminOverviewTab(panel, ctx) {
   const pendingPayouts = payouts.filter((p) => p.status === "PENDING").length + affPayouts.filter((p) => p.status === "PENDING").length;
 
   const buckets = computeRevenueBuckets(jobs, orders, admUiState.overviewPeriod);
+  const adsense = normalizeAdSenseConfig(ctx.state.platformSettings);
+  const announcements = [...(ctx.state.announcements || [])].sort(
+    (a, b) => Number(b.createdAtMillis || toSortMillis(b.createdAt) || 0) - Number(a.createdAtMillis || toSortMillis(a.createdAt) || 0)
+  );
 
   panel.innerHTML = `
     <div class="grid-3">
@@ -254,6 +262,97 @@ function renderAdminOverviewTab(panel, ctx) {
       includeOffline: admUiState.visitorIncludeOffline,
       nowMs
     })}
+
+    <div class="grid-2 mt-12">
+      <div class="card">
+        <div class="row-between">
+          <div>
+            <h3>📢 Broadcast Announcement Pop-Up</h3>
+            <p class="small muted">Pops up on all Customers, Technicians &amp; Managers screens within 5s and disappears after 5s.</p>
+          </div>
+          <span class="pill pill-info">Auto-hide: 5s</span>
+        </div>
+        <form id="admBroadcastAnnouncementForm" class="mt-12">
+          <label>
+            Announcement Title *
+            <input id="annTitleInput" type="text" maxlength="120" placeholder="e.g., System Advisory or Promo Update" required />
+          </label>
+          <label class="mt-8">
+            Pop-Up Message *
+            <textarea id="annMsgInput" rows="2" maxlength="600" placeholder="Write the live pop-up message for Customers, Technicians, and Managers..." required></textarea>
+          </label>
+          <div class="chip-row mt-8">
+            <label class="chip active" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="annTargetCust" checked style="width:auto;" /> Customers
+            </label>
+            <label class="chip active" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="annTargetTech" checked style="width:auto;" /> Technicians
+            </label>
+            <label class="chip active" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="annTargetMgr" checked style="width:auto;" /> Managers
+            </label>
+          </div>
+          <div class="row-gap mt-12">
+            <button id="annSendBtn" class="btn btn-primary btn-sm" type="submit">📢 Send Pop-Up Announcement</button>
+          </div>
+        </form>
+        ${
+          announcements.length === 0
+            ? `<p class="small muted mt-12">No announcements sent yet.</p>`
+            : `<div class="mt-12" style="max-height:170px;overflow-y:auto;">
+                ${announcements
+                  .slice(0, 6)
+                  .map(
+                    (a) => `
+                  <div class="card-inset mt-8 row-between">
+                    <div class="small" style="flex:1;min-width:0;">
+                      <strong>${escapeHtml(a.title)}</strong>
+                      <div class="muted">${escapeHtml(a.message)}</div>
+                      <div class="muted">Targets: ${escapeHtml((a.targetRoles || []).join(", "))} • ${escapeHtml(formatDateTime(a.createdAtMillis || a.createdAt))}</div>
+                    </div>
+                    <button class="btn btn-danger btn-sm" data-adm-del-ann="${escapeHtml(a.id)}" type="button">Delete</button>
+                  </div>`
+                  )
+                  .join("")}
+              </div>`
+        }
+      </div>
+
+      <div class="card" id="admAdsenseCard">
+        <div class="row-between">
+          <div>
+            <h3>💰 Google AdSense Control</h3>
+            <p class="small muted">Remove or return Google AdSense ads across the Web Hub anytime.</p>
+          </div>
+          <span class="pill ${adsense.enabled ? "pill-success" : "pill-danger"}">
+            ${adsense.enabled ? "ACTIVE / SHOWN" : "REMOVED"}
+          </span>
+        </div>
+        <div class="form-grid mt-12">
+          <label>
+            AdSense Publisher Client ID
+            <input id="admAdClientInput" type="text" placeholder="ca-pub-1234567890123456" value="${escapeHtml(ctx.state.platformSettings?.adsenseClientId || "")}" />
+          </label>
+          <label>
+            Ad Slot ID (Optional)
+            <input id="admAdSlotInput" type="text" placeholder="9876543210" value="${escapeHtml(ctx.state.platformSettings?.adsenseSlotId || "")}" />
+          </label>
+        </div>
+        <div class="small muted mt-8">
+          ${
+            adsense.enabled
+              ? adsense.isConfigured
+                ? `Serving Google AdSense for ${escapeHtml(adsense.clientId)}. Click Remove to hide immediately.`
+                : "AdSense is enabled. Enter your ca-pub Publisher ID above and Save/Return to render live ads."
+              : "Google AdSense is currently REMOVED from all web pages. Click Return Google AdSense to restore it."
+          }
+        </div>
+        <div class="row-gap mt-12">
+          <button id="admAdRemoveBtn" class="btn btn-danger btn-sm" type="button" ${!adsense.enabled ? "disabled" : ""}>🗑️ Remove Google AdSense</button>
+          <button id="admAdReturnBtn" class="btn btn-emerald btn-sm" type="button">♻️ Return / Enable AdSense</button>
+        </div>
+      </div>
+    </div>
 
     <div class="card mt-12">
       <div class="row-between">
@@ -334,6 +433,67 @@ function renderAdminOverviewTab(panel, ctx) {
       btn.disabled = false;
     }
   });
+  panel.querySelector("#admBroadcastAnnouncementForm")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = panel.querySelector("#annSendBtn");
+    const targets = [];
+    if (panel.querySelector("#annTargetCust")?.checked) targets.push("CUSTOMER");
+    if (panel.querySelector("#annTargetTech")?.checked) targets.push("TECHNICIAN");
+    if (panel.querySelector("#annTargetMgr")?.checked) targets.push("MANAGER");
+    btn.disabled = true;
+    try {
+      await adminSendAnnouncement(
+        {
+          title: panel.querySelector("#annTitleInput").value,
+          message: panel.querySelector("#annMsgInput").value,
+          targetRoles: targets.length ? targets : ["CUSTOMER", "TECHNICIAN", "MANAGER"]
+        },
+        ctx.getActorName()
+      );
+      panel.querySelector("#annTitleInput").value = "";
+      panel.querySelector("#annMsgInput").value = "";
+      ctx.showToast("Announcement pop-up broadcast to Customers, Technicians & Managers!");
+    } catch (err) {
+      ctx.showToast(err?.message || "Could not send announcement.", true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  panel.querySelectorAll("[data-adm-del-ann]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        await adminDeleteAnnouncement(btn.dataset.admDelAnn);
+        ctx.showToast("Announcement deleted.");
+      } catch (err) {
+        ctx.showToast(err?.message || "Could not delete announcement.", true);
+        btn.disabled = false;
+      }
+    })
+  );
+  const saveAdSenseFromOverview = async (enableFlag) => {
+    const rmBtn = panel.querySelector("#admAdRemoveBtn");
+    const retBtn = panel.querySelector("#admAdReturnBtn");
+    if (rmBtn) rmBtn.disabled = true;
+    if (retBtn) retBtn.disabled = true;
+    try {
+      await adminSaveAdSenseConfig(
+        {
+          adsenseEnabled: enableFlag,
+          adsenseClientId: panel.querySelector("#admAdClientInput")?.value || "",
+          adsenseSlotId: panel.querySelector("#admAdSlotInput")?.value || ""
+        },
+        ctx.getActorName()
+      );
+      ctx.showToast(enableFlag ? "Google AdSense returned/enabled!" : "Google AdSense removed!");
+    } catch (err) {
+      ctx.showToast(err?.message || "Could not update AdSense setting.", true);
+      if (rmBtn) rmBtn.disabled = !adsense.enabled;
+      if (retBtn) retBtn.disabled = false;
+    }
+  };
+  panel.querySelector("#admAdRemoveBtn")?.addEventListener("click", () => saveAdSenseFromOverview(false));
+  panel.querySelector("#admAdReturnBtn")?.addEventListener("click", () => saveAdSenseFromOverview(true));
 }
 
 function renderAdminFinanceTab(panel, ctx) {
@@ -473,10 +633,10 @@ function renderAdminFinanceTab(panel, ctx) {
       ${(() => {
         const beep = normalizeBeepConfig(cfg);
         return `
-      <h3 class="mt-16">🔊 Notification Beep Sound Settings (Web &amp; Android)</h3>
+      <h3 class="mt-16">🔊 Notification Beep Sound Settings (Once Only • No Repeat)</h3>
       <label class="mt-8" style="flex-direction:row;align-items:center;gap:8px;">
         <input id="asBeepEnabled" type="checkbox" style="width:auto;" ${beep.enabled ? "checked" : ""} />
-        Enable audio beep on real-time notifications
+        Enable single audio beep on real-time notifications (plays 1 time only)
       </label>
       <div class="form-grid mt-8">
         <label>
@@ -489,7 +649,7 @@ function renderAdminFinanceTab(panel, ctx) {
         </label>
         <label>Tone Frequency (220–2400 Hz) <input id="asBeepFreq" type="number" min="220" max="2400" value="${escapeHtml(beep.freqHz)}" /></label>
         <label>Beep Duration (80–1500 ms) <input id="asBeepDur" type="number" min="80" max="1500" value="${escapeHtml(beep.durationMs)}" /></label>
-        <label>Repeat Count (1–5) <input id="asBeepRepeat" type="number" min="1" max="5" value="${escapeHtml(beep.repeat)}" /></label>
+        <label>Sound Repeat <input id="asBeepRepeat" type="number" min="1" max="1" value="1" readonly title="Alerts always sound once only" /></label>
         <label>Volume (10–100%) <input id="asBeepVol" type="number" min="10" max="100" value="${escapeHtml(beep.volume)}" /></label>
       </div>`;
       })()}
@@ -556,7 +716,7 @@ function renderAdminFinanceTab(panel, ctx) {
     if (presetCfg && ev.target.value !== "CUSTOM") {
       panel.querySelector("#asBeepFreq").value = String(presetCfg.freqHz);
       panel.querySelector("#asBeepDur").value = String(presetCfg.durationMs);
-      panel.querySelector("#asBeepRepeat").value = String(presetCfg.repeat);
+      panel.querySelector("#asBeepRepeat").value = "1";
     }
   });
 
@@ -566,7 +726,7 @@ function renderAdminFinanceTab(panel, ctx) {
       notificationBeepPreset: panel.querySelector("#asBeepPreset").value,
       notificationBeepFreqHz: Number(panel.querySelector("#asBeepFreq").value),
       notificationBeepDurationMs: Number(panel.querySelector("#asBeepDur").value),
-      notificationBeepRepeat: Number(panel.querySelector("#asBeepRepeat").value),
+      notificationBeepRepeat: 1,
       notificationBeepVolume: Number(panel.querySelector("#asBeepVol").value)
     });
   });
@@ -599,7 +759,7 @@ function renderAdminFinanceTab(panel, ctx) {
           notificationBeepPreset: panel.querySelector("#asBeepPreset").value,
           notificationBeepFreqHz: Number(panel.querySelector("#asBeepFreq").value || 880),
           notificationBeepDurationMs: Number(panel.querySelector("#asBeepDur").value || 280),
-          notificationBeepRepeat: Number(panel.querySelector("#asBeepRepeat").value || 2),
+          notificationBeepRepeat: 1,
           notificationBeepVolume: Number(panel.querySelector("#asBeepVol").value || 80)
         },
         ctx.getActorName()

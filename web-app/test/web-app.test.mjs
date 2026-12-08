@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
+  ANNOUNCEMENT_POPUP_DURATION_MS,
   AI_UNKNOWN_FALLBACK,
   APP_INVITE_BASE_URL,
   BEEP_PRESETS,
@@ -26,6 +27,7 @@ import {
   addRecentKbSearch,
   answerRepairAiAssistantQuery,
   buildAffiliateInviteLink,
+  buildExternalBrowserLaunchUrl,
   buildPartnerRevenueAnalytics,
   buildRepairSummaryPrintHtml,
   buildUnifiedPartnerHistory,
@@ -41,6 +43,7 @@ import {
   computePartnerTier,
   computeRoiBreakEven,
   computeWarrantyStatus,
+  doesAnnouncementTargetWorkspace,
   doesManagerControlJobDepartment,
   doesPartnerManagerOwnPartner,
   estimateServiceCost,
@@ -64,7 +67,9 @@ import {
   getEffectiveVisitorState,
   hasCustomerRecordedPayment,
   isBranchCoveringArea,
+  isInAppMessengerBrowser,
   isPartnerHighRisk,
+  normalizeAdSenseConfig,
   normalizeBannerLinkUrl,
   normalizeBeepConfig,
   normalizeBrowserUrl,
@@ -83,6 +88,7 @@ import {
   resolveRepair5StepIndex,
   resolveRepairStage,
   searchKnowledgeBase,
+  shouldShowAnnouncementPopup,
   shouldReturnJobToOpenOnScheduleChange,
   shouldTriggerAutoPayout,
   sortTechniciansOnlineFirst,
@@ -1313,6 +1319,128 @@ test("Android APK /download-android route serves APK cleanly, hides URL behind b
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("Messenger new-tab links, removable/returnable AdSense, 1-time-only beep alerts, and 5s announcement pop-up", () => {
+  // 1. Messenger / in-app browser detection and Android Chrome intent fallback
+  const fbAndroidUa = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 [FBAN/MessengerForiOS;FB_IAB/FB4A;FBAV/450.0.0.1]";
+  const iosMessengerUa = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) MessengerForiOS FBAN/Messenger";
+  const chromeUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0.0.0 Safari/537.36";
+
+  assert.equal(isInAppMessengerBrowser(fbAndroidUa), true);
+  assert.equal(isInAppMessengerBrowser(iosMessengerUa), true);
+  assert.equal(isInAppMessengerBrowser(chromeUa), false);
+
+  const androidLaunch = buildExternalBrowserLaunchUrl("https://wifast-hub.web.app?ref=WF123", fbAndroidUa);
+  assert.ok(androidLaunch.startsWith("intent://wifast-hub.web.app/?ref=WF123#Intent;scheme=https;package=com.android.chrome;"));
+  assert.equal(buildExternalBrowserLaunchUrl("https://wifast-hub.web.app?ref=WF123", chromeUa), "https://wifast-hub.web.app?ref=WF123");
+
+  // 2. Strict 1-time-only alert sound repeat lock
+  Object.values(BEEP_PRESETS).forEach((preset) => {
+    assert.equal(preset.repeat, 1);
+  });
+  const forcedOnce = normalizeBeepConfig({
+    notificationBeepEnabled: true,
+    notificationBeepPreset: "URGENT_BUZZ",
+    notificationBeepRepeat: 5
+  });
+  assert.equal(forcedOnce.repeat, 1);
+
+  // 3. Google AdSense remove & return config normalization
+  const removedAd = normalizeAdSenseConfig({
+    adsenseEnabled: false,
+    adsenseClientId: "ca-pub-1234567890123456",
+    adsenseSlotId: "9876543210"
+  });
+  assert.equal(removedAd.enabled, false);
+  assert.equal(removedAd.shouldRenderAds, false);
+
+  const activeAd = normalizeAdSenseConfig({
+    adsenseEnabled: true,
+    adsenseClientId: "pub-1234567890123456",
+    adsenseSlotId: "9876543210"
+  });
+  assert.equal(activeAd.enabled, true);
+  assert.equal(activeAd.clientId, "ca-pub-1234567890123456");
+  assert.equal(activeAd.slotId, "9876543210");
+  assert.equal(activeAd.shouldRenderAds, true);
+
+  // 4. Announcement Pop-Up 5-second duration & role targeting for Customers, Technicians, Managers
+  assert.equal(ANNOUNCEMENT_POPUP_DURATION_MS, 5000);
+  const now = 1_800_000_000_000;
+  const ann = {
+    id: "ann_1",
+    title: "Maintenance Notice",
+    message: "Server upgrade complete.",
+    targetRoles: ["CUSTOMER", "TECHNICIAN", "MANAGER"],
+    active: true,
+    createdAtMillis: now - 2_000
+  };
+  assert.equal(doesAnnouncementTargetWorkspace(ann, "CUSTOMER"), true);
+  assert.equal(doesAnnouncementTargetWorkspace(ann, "TECHNICIAN"), true);
+  assert.equal(doesAnnouncementTargetWorkspace(ann, "MANAGER"), true);
+  assert.equal(doesAnnouncementTargetWorkspace(ann, "ADMIN"), false);
+
+  assert.equal(
+    shouldShowAnnouncementPopup(ann, {
+      workspaceMode: "CUSTOMER",
+      seenIds: new Set(),
+      sessionStartedAtMillis: now - 5_000,
+      nowMillis: now
+    }),
+    true
+  );
+  // Never repeat after seen once
+  assert.equal(
+    shouldShowAnnouncementPopup(ann, {
+      workspaceMode: "CUSTOMER",
+      seenIds: new Set(["ann_1"]),
+      sessionStartedAtMillis: now - 5_000,
+      nowMillis: now
+    }),
+    false
+  );
+  // Stale announcement (> 20s before session start) does not pop up repeatedly on reload
+  assert.equal(
+    shouldShowAnnouncementPopup(
+      { ...ann, createdAtMillis: now - 60_000 },
+      {
+        workspaceMode: "TECHNICIAN",
+        seenIds: new Set(),
+        sessionStartedAtMillis: now,
+        nowMillis: now
+      }
+    ),
+    false
+  );
+
+  // 5. Verify Web HTML, CSS, JS, Admin, Manager & Rules wiring
+  const indexHtml = fs.readFileSync(path.join(PUBLIC_DIR, "index.html"), "utf8");
+  const stylesCss = fs.readFileSync(path.join(PUBLIC_DIR, "styles.css"), "utf8");
+  const appJs = fs.readFileSync(path.join(PUBLIC_DIR, "app.js"), "utf8");
+  const admWs = fs.readFileSync(path.join(PUBLIC_DIR, "admin-workspace.mjs"), "utf8");
+  const mgrWs = fs.readFileSync(path.join(PUBLIC_DIR, "manager-workspace.mjs"), "utf8");
+  const fbSvc = fs.readFileSync(path.join(PUBLIC_DIR, "firebase-service.mjs"), "utf8");
+
+  assert.ok(indexHtml.includes('id="messengerInAppBanner"'));
+  assert.ok(indexHtml.includes('id="messengerOpenNewTabLink"'));
+  assert.ok(indexHtml.includes('id="wifastAdsenseFrontHost"'));
+  assert.ok(indexHtml.includes('id="wifastAdsenseWsHost"'));
+  assert.ok(indexHtml.includes('id="announcementPopupOverlay"'));
+  assert.ok(stylesCss.includes(".announcement-popup-overlay"));
+  assert.ok(stylesCss.includes("announcementCountdownBar"));
+  assert.ok(appJs.includes("initMessengerInAppSupport"));
+  assert.ok(appJs.includes("syncGoogleAdSense"));
+  assert.ok(appJs.includes("showAnnouncementPopup"));
+  assert.ok(appJs.includes("wifast_notified_ids_"));
+  assert.ok(admWs.includes("admAdRemoveBtn"));
+  assert.ok(admWs.includes("admAdReturnBtn"));
+  assert.ok(admWs.includes("admBroadcastAnnouncementForm"));
+  assert.ok(mgrWs.includes("Once Only"));
+  assert.ok(fbSvc.includes("adminSaveAdSenseConfig"));
+  assert.ok(fbSvc.includes("adminSendAnnouncement"));
+  assert.ok(fbSvc.includes('collection(db, "announcements")'));
+});
+
 
 
 

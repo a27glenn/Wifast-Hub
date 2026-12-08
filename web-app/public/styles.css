@@ -1772,3 +1772,91 @@ input:focus, select:focus, textarea:focus {
   font-size: 1.05rem;
   font-family: var(--mono);
 }
+
+/* Messenger / In-App Browser New-Tab Top Bar */
+.messenger-top-banner {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  background: linear-gradient(90deg, rgba(29, 78, 216, 0.96), rgba(14, 116, 144, 0.96));
+  border-bottom: 1px solid rgba(147, 197, 253, 0.45);
+  color: #F8FAFC;
+  padding: 10px 16px;
+}
+.messenger-top-banner-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+
+/* Google AdSense Container */
+.adsense-slot-host {
+  width: 100%;
+  min-height: 90px;
+  border-radius: 14px;
+  border: 1px dashed rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.45);
+  padding: 10px 14px;
+  text-align: center;
+}
+.adsense-slot-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+/* Real-Time 5-Second Admin Broadcast Announcement Pop-Up */
+.announcement-popup-overlay {
+  position: fixed;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100vw - 28px));
+  z-index: 95;
+  pointer-events: auto;
+  animation: announcementPopIn 0.25s ease-out;
+}
+.announcement-popup-card {
+  background: linear-gradient(145deg, #0F172A, #1E293B);
+  border: 2px solid rgba(59, 130, 246, 0.85);
+  border-radius: 18px;
+  padding: 18px 20px;
+  box-shadow: 0 22px 60px rgba(2, 6, 23, 0.82), 0 0 0 1px rgba(147, 197, 253, 0.25);
+  color: #F8FAFC;
+}
+[data-theme="light"] .announcement-popup-card {
+  background: #FFFFFF;
+  color: #0F172A;
+  border-color: #2563EB;
+}
+.announcement-progress-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+.announcement-progress-bar {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3B82F6, #10B981);
+  transform-origin: left center;
+  animation: announcementCountdownBar 5s linear forwards;
+}
+@keyframes announcementPopIn {
+  from { opacity: 0; transform: translate(-50%, -14px) scale(0.97); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+@keyframes announcementCountdownBar {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+

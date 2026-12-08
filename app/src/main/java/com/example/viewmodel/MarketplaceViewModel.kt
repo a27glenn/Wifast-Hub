@@ -441,6 +441,15 @@ class MarketplaceViewModel(
         else flowOf(emptyList())
     }.toSafeState(emptyList(), "visitorSessions")
 
+    val announcements: StateFlow<List<Announcement>> =
+        repository.observeAnnouncements()
+            .map { list ->
+                list.sortedByDescending {
+                    if (it.createdAtMillis > 0L) it.createdAtMillis else (it.createdAt?.seconds ?: 0L) * 1000L
+                }
+            }
+            .toSafeState(emptyList(), "announcements")
+
     // Product Marketplace & Departments streams
     val products: StateFlow<List<ProductItem>> =
         repository.observeAllProducts()
@@ -1435,7 +1444,7 @@ class MarketplaceViewModel(
         notificationBeepPreset: String = platformSettings.value.notificationBeepPreset,
         notificationBeepFreqHz: Long = platformSettings.value.notificationBeepFreqHz,
         notificationBeepDurationMs: Long = platformSettings.value.notificationBeepDurationMs,
-        notificationBeepRepeat: Long = platformSettings.value.notificationBeepRepeat,
+        notificationBeepRepeat: Long = 1L,
         notificationBeepVolume: Long = platformSettings.value.notificationBeepVolume
     ) {
         launchMutation("Platform & notification beep settings saved.") {
@@ -1461,8 +1470,11 @@ class MarketplaceViewModel(
                 notificationBeepPreset = notificationBeepPreset,
                 notificationBeepFreqHz = notificationBeepFreqHz,
                 notificationBeepDurationMs = notificationBeepDurationMs,
-                notificationBeepRepeat = notificationBeepRepeat,
-                notificationBeepVolume = notificationBeepVolume
+                notificationBeepRepeat = 1L,
+                notificationBeepVolume = notificationBeepVolume,
+                adsenseEnabled = platformSettings.value.adsenseEnabled,
+                adsenseClientId = platformSettings.value.adsenseClientId,
+                adsenseSlotId = platformSettings.value.adsenseSlotId
             )
         }
     }
@@ -1480,7 +1492,7 @@ class MarketplaceViewModel(
         notificationBeepPreset: String = platformSettings.value.notificationBeepPreset,
         notificationBeepFreqHz: Long = platformSettings.value.notificationBeepFreqHz,
         notificationBeepDurationMs: Long = platformSettings.value.notificationBeepDurationMs,
-        notificationBeepRepeat: Long = platformSettings.value.notificationBeepRepeat,
+        notificationBeepRepeat: Long = 1L,
         notificationBeepVolume: Long = platformSettings.value.notificationBeepVolume
     ) {
         launchMutation("Links, fees & notification beep settings updated.") {
@@ -1498,7 +1510,7 @@ class MarketplaceViewModel(
                 notificationBeepPreset = notificationBeepPreset,
                 notificationBeepFreqHz = notificationBeepFreqHz,
                 notificationBeepDurationMs = notificationBeepDurationMs,
-                notificationBeepRepeat = notificationBeepRepeat,
+                notificationBeepRepeat = 1L,
                 notificationBeepVolume = notificationBeepVolume
             )
         }
@@ -2572,6 +2584,52 @@ class MarketplaceViewModel(
         }
         launchMutation("Cleared disconnected visitor sessions.") {
             repository.clearOfflineVisitorSessions(visitorSessions.value)
+        }
+    }
+
+    fun adminSaveAdSenseConfig(
+        adsenseEnabled: Boolean,
+        adsenseClientId: String,
+        adsenseSlotId: String
+    ) {
+        if (!isAdmin.value) {
+            _feedback.value = ActionFeedback("Only Administrators can manage Google AdSense.", isError = true)
+            return
+        }
+        val msg = if (adsenseEnabled) "Google AdSense enabled & shown on WiFast Web Hub." else "Google AdSense removed from WiFast Web Hub."
+        launchMutation(msg) {
+            repository.adminSaveAdSenseConfig(
+                adsenseEnabled = adsenseEnabled,
+                adsenseClientId = adsenseClientId,
+                adsenseSlotId = adsenseSlotId,
+                adminName = currentUserName
+            )
+        }
+    }
+
+    fun adminSendAnnouncement(
+        title: String,
+        message: String,
+        targetRoles: List<String> = listOf("CUSTOMER", "TECHNICIAN", "MANAGER")
+    ) {
+        if (!isAdmin.value) {
+            _feedback.value = ActionFeedback("Only Administrators can send broadcast announcements.", isError = true)
+            return
+        }
+        launchMutation("Announcement sent live to selected workspaces (5s pop-up).") {
+            repository.adminSendAnnouncement(
+                title = title,
+                message = message,
+                targetRoles = targetRoles,
+                adminName = currentUserName
+            ).map { }
+        }
+    }
+
+    fun adminDeleteAnnouncement(announcementId: String) {
+        if (!isAdmin.value) return
+        launchMutation("Announcement removed.") {
+            repository.adminDeleteAnnouncement(announcementId)
         }
     }
 

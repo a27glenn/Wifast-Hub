@@ -1925,15 +1925,15 @@ private fun ManagerAnalyticsAndLinksTab(
                             if (preset != NotificationBeepPreset.CUSTOM) {
                                 beepFreqInput = preset.defaultFreqHz.toString()
                                 beepDurationInput = preset.defaultDurationMs.toString()
-                                beepRepeatInput = preset.defaultRepeat.toString()
+                                beepRepeatInput = "1"
                             }
                         },
                         freqInput = beepFreqInput,
                         onFreqChange = { beepFreqInput = it },
                         durationInput = beepDurationInput,
                         onDurationChange = { beepDurationInput = it },
-                        repeatInput = beepRepeatInput,
-                        onRepeatChange = { beepRepeatInput = it },
+                        repeatInput = "1",
+                        onRepeatChange = { beepRepeatInput = "1" },
                         volumeInput = beepVolumeInput,
                         onVolumeChange = { beepVolumeInput = it },
                         onTestBeep = {
@@ -1941,7 +1941,7 @@ private fun ManagerAnalyticsAndLinksTab(
                                 preset = NotificationBeepPreset.fromRaw(beepPreset),
                                 freqHz = beepFreqInput.toIntOrNull() ?: 880,
                                 durationMs = beepDurationInput.toIntOrNull() ?: 280,
-                                repeat = beepRepeatInput.toIntOrNull() ?: 2,
+                                repeat = 1,
                                 volumePercent = beepVolumeInput.toIntOrNull() ?: 80
                             )
                         }
@@ -1961,7 +1961,7 @@ private fun ManagerAnalyticsAndLinksTab(
                                 beepPreset,
                                 (beepFreqInput.toLongOrNull() ?: 880L).coerceIn(220L, 2400L),
                                 (beepDurationInput.toLongOrNull() ?: 280L).coerceIn(80L, 1500L),
-                                (beepRepeatInput.toLongOrNull() ?: 2L).coerceIn(1L, 5L),
+                                1L,
                                 (beepVolumeInput.toLongOrNull() ?: 80L).coerceIn(10L, 100L)
                             )
                         },

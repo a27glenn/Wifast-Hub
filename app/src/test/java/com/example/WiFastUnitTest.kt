@@ -1437,6 +1437,82 @@ class WiFastUnitTest {
             )
         )
     }
+
+    @Test
+    fun `notification beep presets strictly play once and announcement popup targets roles within 5s window`() {
+        assertEquals(1L, com.example.model.PlatformSettings().notificationBeepRepeat)
+        com.example.model.NotificationBeepPreset.entries.forEach { preset ->
+            assertEquals("Preset ${preset.name} must play once only", 1L, preset.defaultRepeat)
+        }
+
+        assertEquals(
+            "ca-pub-1234567890123456",
+            com.example.model.AnnouncementHelper.normalizeAdSenseClientId("pub-1234567890123456")
+        )
+        assertEquals("", com.example.model.AnnouncementHelper.normalizeAdSenseClientId("invalid-id"))
+        assertEquals("9876543210", com.example.model.AnnouncementHelper.normalizeAdSenseSlotId(" 9876543210 "))
+
+        assertEquals(5_000L, com.example.model.AnnouncementHelper.POPUP_DURATION_MS)
+        val now = 1_800_000_000_000L
+        val ann = com.example.model.Announcement(
+            id = "ann_android_1",
+            title = "Dispatch Update",
+            message = "All branches open today.",
+            targetRoles = listOf("CUSTOMER", "TECHNICIAN", "MANAGER"),
+            active = true,
+            createdAtMillis = now - 1_500L
+        )
+        assertTrue(
+            com.example.model.AnnouncementHelper.shouldShowPopup(
+                announcement = ann,
+                workspaceModeName = "CUSTOMER",
+                isManager = false,
+                seenIds = emptySet(),
+                sessionStartedAtMillis = now - 5_000L,
+                nowMillis = now
+            )
+        )
+        assertTrue(
+            com.example.model.AnnouncementHelper.shouldShowPopup(
+                announcement = ann,
+                workspaceModeName = "TECHNICIAN",
+                isManager = false,
+                seenIds = emptySet(),
+                sessionStartedAtMillis = now - 5_000L,
+                nowMillis = now
+            )
+        )
+        assertTrue(
+            com.example.model.AnnouncementHelper.shouldShowPopup(
+                announcement = ann,
+                workspaceModeName = "MANAGER",
+                isManager = true,
+                seenIds = emptySet(),
+                sessionStartedAtMillis = now - 5_000L,
+                nowMillis = now
+            )
+        )
+        assertFalse(
+            com.example.model.AnnouncementHelper.shouldShowPopup(
+                announcement = ann,
+                workspaceModeName = "ADMIN",
+                isManager = false,
+                seenIds = emptySet(),
+                sessionStartedAtMillis = now - 5_000L,
+                nowMillis = now
+            )
+        )
+        assertFalse(
+            com.example.model.AnnouncementHelper.shouldShowPopup(
+                announcement = ann,
+                workspaceModeName = "CUSTOMER",
+                isManager = false,
+                seenIds = setOf("ann_android_1"),
+                sessionStartedAtMillis = now - 5_000L,
+                nowMillis = now
+            )
+        )
+    }
 }
 
 

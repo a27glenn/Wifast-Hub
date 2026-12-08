@@ -328,8 +328,11 @@ data class PlatformSettings(
     val notificationBeepPreset: String = "CLASSIC_BEEP",
     val notificationBeepFreqHz: Long = 880L,
     val notificationBeepDurationMs: Long = 280L,
-    val notificationBeepRepeat: Long = 2L,
+    val notificationBeepRepeat: Long = 1L,
     val notificationBeepVolume: Long = 80L,
+    val adsenseEnabled: Boolean = false,
+    val adsenseClientId: String = "",
+    val adsenseSlotId: String = "",
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -1094,12 +1097,12 @@ enum class NotificationBeepPreset(
     val defaultDurationMs: Long,
     val defaultRepeat: Long
 ) {
-    CLASSIC_BEEP("Classic Beep (880 Hz)", 880L, 280L, 2L),
-    DOUBLE_ALERT("Double Dispatch Alert (1040 Hz)", 1040L, 200L, 2L),
-    CHIME("Soft Chime (660 Hz)", 660L, 360L, 2L),
-    URGENT_BUZZ("Urgent Siren Ping (1320 Hz)", 1320L, 240L, 3L),
+    CLASSIC_BEEP("Classic Beep (880 Hz)", 880L, 280L, 1L),
+    DOUBLE_ALERT("Dispatch Alert (1040 Hz)", 1040L, 240L, 1L),
+    CHIME("Soft Chime (660 Hz)", 660L, 360L, 1L),
+    URGENT_BUZZ("Urgent Siren Ping (1320 Hz)", 1320L, 260L, 1L),
     SOFT_PING("Gentle Ping (520 Hz)", 520L, 220L, 1L),
-    CUSTOM("Custom Tone Settings", 880L, 280L, 2L);
+    CUSTOM("Custom Tone Settings", 880L, 280L, 1L);
 
     companion object {
         fun fromRaw(raw: String?): NotificationBeepPreset =
@@ -2010,8 +2013,76 @@ object VisitorMonitorHelper {
     }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class Announcement(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val message: String = "",
+    val targetRoles: List<String> = listOf("CUSTOMER", "TECHNICIAN", "MANAGER"),
+    val active: Boolean = true,
+    val sentByUid: String = "",
+    val sentByName: String = "",
+    val createdAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
 
+object AnnouncementHelper {
+    const val POPUP_DURATION_MS = 5_000L
 
+    fun normalizeAdSenseClientId(raw: String): String {
+        val clean = raw.trim()
+        return when {
+            Regex("^ca-pub-\\d{10,20}$").matches(clean) -> clean
+            Regex("^pub-\\d{10,20}$").matches(clean) -> "ca-$clean"
+            else -> ""
+        }
+    }
 
+    fun normalizeAdSenseSlotId(raw: String): String {
+        val clean = raw.trim()
+        return if (Regex("^\\d{6,20}$").matches(clean)) clean else ""
+    }
 
+    fun doesTargetWorkspace(
+        announcement: Announcement,
+        workspaceModeName: String,
+        isManager: Boolean = false
+    ): Boolean {
+        if (!announcement.active) return false
+        val targets = announcement.targetRoles
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() }
+            .ifEmpty { listOf("CUSTOMER", "TECHNICIAN", "MANAGER") }
+        if ("ALL" in targets) return true
 
+        val mode = workspaceModeName.trim().uppercase()
+        if (mode == "CUSTOMER" && "CUSTOMER" in targets) return true
+        if (mode == "TECHNICIAN" && "TECHNICIAN" in targets) return true
+        if (mode in setOf("MANAGER", "PARTNER_MANAGER", "PARTNER_COLLECTOR") && "MANAGER" in targets) return true
+        if (mode == "ADMIN" && "ADMIN" in targets) return true
+        if (isManager && "MANAGER" in targets) return true
+        return false
+    }
+
+    fun shouldShowPopup(
+        announcement: Announcement,
+        workspaceModeName: String,
+        isManager: Boolean,
+        seenIds: Set<String>,
+        sessionStartedAtMillis: Long,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (announcement.id.isBlank()) return false
+        if (announcement.id in seenIds) return false
+        if (!doesTargetWorkspace(announcement, workspaceModeName, isManager)) return false
+        val createdMs = if (announcement.createdAtMillis > 0L) {
+            announcement.createdAtMillis
+        } else {
+            (announcement.createdAt?.seconds ?: 0L) * 1000L
+        }
+        if (createdMs <= 0L) return false
+        val cutoff = minOf(sessionStartedAtMillis, nowMillis) - 20_000L
+        return createdMs >= cutoff
+    }
+}

@@ -581,12 +581,12 @@ export function computeNewRatingAverage(prevAvg, prevCount, newRating) {
 }
 
 export const BEEP_PRESETS = {
-  CLASSIC_BEEP: { label: "Classic Beep (880 Hz)", freqHz: 880, durationMs: 280, repeat: 2 },
-  DOUBLE_ALERT: { label: "Double Dispatch Alert (1040 Hz)", freqHz: 1040, durationMs: 200, repeat: 2 },
-  CHIME: { label: "Soft Chime (660 Hz)", freqHz: 660, durationMs: 360, repeat: 2 },
-  URGENT_BUZZ: { label: "Urgent Siren Ping (1320 Hz)", freqHz: 1320, durationMs: 240, repeat: 3 },
-  SOFT_PING: { label: "Gentle Ping (520 Hz)", freqHz: 520, durationMs: 220, repeat: 1 },
-  CUSTOM: { label: "Custom Tone Settings", freqHz: 880, durationMs: 280, repeat: 2 }
+  CLASSIC_BEEP: { label: "Classic Beep (880 Hz • Once)", freqHz: 880, durationMs: 280, repeat: 1 },
+  DOUBLE_ALERT: { label: "Dispatch Ping (1040 Hz • Once)", freqHz: 1040, durationMs: 220, repeat: 1 },
+  CHIME: { label: "Soft Chime (660 Hz • Once)", freqHz: 660, durationMs: 320, repeat: 1 },
+  URGENT_BUZZ: { label: "Urgent Alert (1320 Hz • Once)", freqHz: 1320, durationMs: 260, repeat: 1 },
+  SOFT_PING: { label: "Gentle Ping (520 Hz • Once)", freqHz: 520, durationMs: 220, repeat: 1 },
+  CUSTOM: { label: "Custom Single Alert (Once)", freqHz: 880, durationMs: 280, repeat: 1 }
 };
 
 export const DEFAULT_BEEP_CONFIG = {
@@ -594,7 +594,7 @@ export const DEFAULT_BEEP_CONFIG = {
   preset: "CLASSIC_BEEP",
   freqHz: 880,
   durationMs: 280,
-  repeat: 2,
+  repeat: 1,
   volume: 80
 };
 
@@ -605,7 +605,6 @@ export function normalizeBeepConfig(settings = null) {
   const enabled = settings?.notificationBeepEnabled !== false;
   const rawFreq = Number(settings?.notificationBeepFreqHz);
   const rawDur = Number(settings?.notificationBeepDurationMs);
-  const rawRep = Number(settings?.notificationBeepRepeat);
   const rawVol = Number(settings?.notificationBeepVolume);
 
   const freqHz = Number.isFinite(rawFreq) && rawFreq > 0
@@ -614,9 +613,8 @@ export function normalizeBeepConfig(settings = null) {
   const durationMs = Number.isFinite(rawDur) && rawDur > 0
     ? Math.min(1500, Math.max(80, Math.trunc(rawDur)))
     : base.durationMs;
-  const repeat = Number.isFinite(rawRep) && rawRep > 0
-    ? Math.min(5, Math.max(1, Math.trunc(rawRep)))
-    : base.repeat;
+  // Strict 1-time-only sound alert: never repeat automatically.
+  const repeat = 1;
   const volume = Number.isFinite(rawVol) && rawVol >= 10
     ? Math.min(100, Math.max(10, Math.trunc(rawVol)))
     : DEFAULT_BEEP_CONFIG.volume;
@@ -626,7 +624,7 @@ export function normalizeBeepConfig(settings = null) {
     preset,
     freqHz: preset === "CUSTOM" ? freqHz : (Number.isFinite(rawFreq) && rawFreq > 0 ? freqHz : base.freqHz),
     durationMs: preset === "CUSTOM" ? durationMs : (Number.isFinite(rawDur) && rawDur > 0 ? durationMs : base.durationMs),
-    repeat: preset === "CUSTOM" ? repeat : (Number.isFinite(rawRep) && rawRep > 0 ? repeat : base.repeat),
+    repeat,
     volume
   };
 }
@@ -2595,5 +2593,91 @@ export function filterVisitorSessions(
       return Number(b.lastSeenAtMillis || 0) - Number(a.lastSeenAtMillis || 0);
     });
 }
+
+export const ANNOUNCEMENT_POPUP_DURATION_MS = 5000;
+
+export function isInAppMessengerBrowser(userAgent = "") {
+  const ua = String(userAgent || "");
+  return /FBAN|FBAV|FB_IAB|FBIOS|FB4A|Messenger|Instagram|WhatsApp|Telegram|Viber|Line\/|MicroMessenger|BytedanceWebview/i.test(ua);
+}
+
+export function buildExternalBrowserLaunchUrl(rawUrl = "", userAgent = "") {
+  const cleanUrl = normalizeBrowserUrl(rawUrl, APP_INVITE_BASE_URL);
+  const ua = String(userAgent || "");
+  const isAndroid = /Android/i.test(ua);
+  if (isAndroid && isInAppMessengerBrowser(ua)) {
+    try {
+      const parsed = new URL(cleanUrl);
+      const scheme = parsed.protocol.replace(":", "") || "https";
+      return `intent://${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}#Intent;scheme=${scheme};package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(cleanUrl)};end`;
+    } catch {
+      return cleanUrl;
+    }
+  }
+  return cleanUrl;
+}
+
+export function normalizeAdSenseClientId(raw = "") {
+  const clean = String(raw || "").trim();
+  if (/^ca-pub-\d{10,20}$/.test(clean)) return clean;
+  if (/^pub-\d{10,20}$/.test(clean)) return `ca-${clean}`;
+  return "";
+}
+
+export function normalizeAdSenseSlotId(raw = "") {
+  const clean = String(raw || "").trim();
+  return /^\d{6,20}$/.test(clean) ? clean : "";
+}
+
+export function normalizeAdSenseConfig(settings = null) {
+  const enabled = Boolean(settings?.adsenseEnabled);
+  const clientId = normalizeAdSenseClientId(settings?.adsenseClientId || "");
+  const slotId = normalizeAdSenseSlotId(settings?.adsenseSlotId || "");
+  return {
+    enabled,
+    clientId,
+    slotId,
+    isConfigured: Boolean(clientId),
+    shouldRenderAds: enabled && Boolean(clientId)
+  };
+}
+
+export function doesAnnouncementTargetWorkspace(announcement = {}, workspaceMode = "CUSTOMER", roleAuth = {}) {
+  if (!announcement || announcement.active === false) return false;
+  const targets = Array.isArray(announcement.targetRoles)
+    ? announcement.targetRoles.map((r) => String(r || "").trim().toUpperCase()).filter(Boolean)
+    : ["CUSTOMER", "TECHNICIAN", "MANAGER"];
+  if (targets.length === 0 || targets.includes("ALL")) return true;
+
+  const mode = String(workspaceMode || "CUSTOMER").trim().toUpperCase();
+  if (mode === "CUSTOMER" && targets.includes("CUSTOMER")) return true;
+  if (mode === "TECHNICIAN" && targets.includes("TECHNICIAN")) return true;
+  if (["MANAGER", "PARTNER_MANAGER", "PARTNER_COLLECTOR"].includes(mode) && targets.includes("MANAGER")) return true;
+  if (mode === "ADMIN" && (targets.includes("ADMIN") || Boolean(announcement.includeAdminPreview))) return true;
+
+  if (roleAuth?.isManager && targets.includes("MANAGER")) return true;
+  return false;
+}
+
+export function shouldShowAnnouncementPopup(
+  announcement = {},
+  {
+    workspaceMode = "CUSTOMER",
+    roleAuth = {},
+    seenIds = null,
+    sessionStartedAtMillis = Date.now(),
+    nowMillis = Date.now()
+  } = {}
+) {
+  if (!announcement?.id) return false;
+  if (seenIds && typeof seenIds.has === "function" && seenIds.has(announcement.id)) return false;
+  if (!doesAnnouncementTargetWorkspace(announcement, workspaceMode, roleAuth)) return false;
+  const createdMs = Number(announcement.createdAtMillis || 0);
+  if (createdMs <= 0) return false;
+  // Deliver immediately during session, or if broadcast within the last 20s just before sign-in
+  const cutoff = Math.min(Number(sessionStartedAtMillis || nowMillis), nowMillis) - 20_000;
+  return createdMs >= cutoff;
+}
+
 
 

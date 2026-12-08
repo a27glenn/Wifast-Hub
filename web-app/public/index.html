@@ -11,6 +11,17 @@
 </head>
 <body>
   <div id="appRoot">
+    <!-- Messenger / In-App Browser New-Tab Bar -->
+    <div id="messengerInAppBanner" class="messenger-top-banner hidden" role="region" aria-label="In-app browser navigation">
+      <div class="messenger-top-banner-inner">
+        <span>📱 <strong>Opened inside Messenger / In-App Browser:</strong> Tap to open WiFast Hub or any link in a new browser tab.</span>
+        <div class="row-gap">
+          <a id="messengerOpenNewTabLink" class="btn btn-primary btn-sm" href="https://wifast-hub.web.app" target="_blank" rel="noopener noreferrer">Open in New Tab ↗</a>
+          <button id="messengerDismissBtn" class="btn btn-outline btn-sm" type="button" aria-label="Dismiss banner">✕</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Web-Only Public Storefront (Initial Landing View on Web) -->
     <section id="frontStoreView" class="front-store-shell">
       <header class="front-store-header">
@@ -75,6 +86,7 @@
           </div>
           <div id="frontProductsGrid" class="grid-3 mt-12"></div>
         </section>
+        <div id="wifastAdsenseFrontHost" class="adsense-slot-host hidden mt-16"></div>
       </main>
       <footer class="front-store-footer">
         <div class="front-store-footer-inner">
@@ -291,7 +303,27 @@
         <section id="tab-alerts" class="tab-panel hidden"></section>
         <section id="tab-profile" class="tab-panel hidden"></section>
         <section id="tab-dynamic" class="tab-panel hidden"></section>
+        <div id="wifastAdsenseWsHost" class="adsense-slot-host hidden mt-16"></div>
       </main>
+    </div>
+
+    <!-- Real-Time 5-Second Admin Broadcast Announcement Pop-Up -->
+    <div id="announcementPopupOverlay" class="announcement-popup-overlay hidden" role="alertdialog" aria-live="assertive" aria-labelledby="annPopupTitle">
+      <div class="announcement-popup-card">
+        <div class="row-between">
+          <span class="pill pill-info">📢 WiFast Announcement</span>
+          <button id="annPopupCloseBtn" class="btn btn-outline btn-sm" type="button" aria-label="Dismiss announcement">✕ Dismiss</button>
+        </div>
+        <h3 id="annPopupTitle" class="mt-8" style="margin-bottom:6px;"></h3>
+        <p id="annPopupMessage" class="mt-8" style="margin:0;line-height:1.45;white-space:pre-wrap;"></p>
+        <div class="row-between mt-12 small muted">
+          <span id="annPopupMeta"></span>
+          <span id="annPopupCountdown" class="mono">Closing in 5s…</span>
+        </div>
+        <div class="announcement-progress-track mt-8">
+          <div id="annPopupProgressBar" class="announcement-progress-bar"></div>
+        </div>
+      </div>
     </div>
 
     <!-- Modal Container -->

@@ -4599,6 +4599,128 @@ test("Visitor sessions track unauthenticated Web guests and authenticated users 
   await assertSucceeds(adminDb.collection("visitor_sessions").doc(guestSessionId).delete());
 });
 
+test("Admin can configure/remove/return Google AdSense and broadcast announcements to customers, technicians, and managers while blocking non-admins", async () => {
+  await seedAdminDoc();
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const custDb = testEnv.authenticatedContext(CUSTOMER_UID).firestore();
+  const techDb = testEnv.authenticatedContext(TECH_UID).firestore();
+  const mgrUid = "mgr_ann_uid_1";
+  const mgrEmail = "mgr.ann@wifast.ph";
+  const mgrDb = testEnv.authenticatedContext(mgrUid, {
+    email: mgrEmail,
+    email_verified: true,
+  }).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const fs = ctx.firestore();
+    await fs.collection("managers").doc("mgr_ann_wifast_ph").set({
+      email: mgrEmail,
+      displayName: "Ops Manager Ann",
+      notes: "Active",
+      status: "ACTIVE",
+      managerType: "OPERATIONS",
+      createdBy: ADMIN_UID,
+      createdAt: past(20000),
+      updatedAt: past(20000),
+    });
+  });
+
+  // Admin enables & configures Google AdSense on platform_settings/config, then removes & returns it
+  await assertSucceeds(
+    adminDb.collection("platform_settings").doc("config").set({
+      commissionRatePercent: 20,
+      paymentMethods: ["Cash", "GCash"],
+      requireCustomerQuotationApproval: true,
+      gcashMerchantName: "WiFast Network",
+      gcashMerchantNumber: "09171234567",
+      adsenseEnabled: true,
+      adsenseClientId: "ca-pub-1234567890123456",
+      adsenseSlotId: "9876543210",
+      updatedBy: ADMIN_UID,
+      updatedAt: past(5000),
+    })
+  );
+  // Manager CANNOT toggle/remove AdSense
+  await assertFails(
+    mgrDb.collection("platform_settings").doc("config").update({
+      adsenseEnabled: false,
+      updatedBy: mgrUid,
+      updatedAt: past(4000),
+    })
+  );
+  // Admin removes and returns AdSense cleanly
+  await assertSucceeds(
+    adminDb.collection("platform_settings").doc("config").update({
+      adsenseEnabled: false,
+      updatedBy: ADMIN_UID,
+      updatedAt: past(3000),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("platform_settings").doc("config").update({
+      adsenseEnabled: true,
+      updatedBy: ADMIN_UID,
+      updatedAt: past(2000),
+    })
+  );
+
+  // Announcements: Admin creates valid announcement for CUSTOMER, TECHNICIAN, MANAGER
+  const annRef = adminDb.collection("announcements").doc("ann_001");
+  await assertSucceeds(
+    annRef.set({
+      title: "Scheduled Hub Maintenance",
+      message: "Quick system upgrade at 11:00 PM tonight.",
+      targetRoles: ["CUSTOMER", "TECHNICIAN", "MANAGER"],
+      senderId: ADMIN_UID,
+      senderName: "Glenn Admin",
+      active: true,
+      createdAtMillis: Date.now() - 1000,
+      createdAt: past(1000),
+    })
+  );
+
+  // Customer, Technician, and Manager can read; Unauthenticated cannot read or write
+  await assertSucceeds(custDb.collection("announcements").doc("ann_001").get());
+  await assertSucceeds(techDb.collection("announcements").get());
+  await assertSucceeds(mgrDb.collection("announcements").doc("ann_001").get());
+  await assertFails(anonDb.collection("announcements").get());
+
+  // Non-admins cannot create, update, or delete announcements
+  await assertFails(
+    custDb.collection("announcements").doc("ann_bad").set({
+      title: "Fake Notice",
+      message: "Unauthorized announcement",
+      targetRoles: ["CUSTOMER"],
+      senderId: CUSTOMER_UID,
+      senderName: "Fake",
+      active: true,
+      createdAtMillis: Date.now(),
+      createdAt: past(500),
+    })
+  );
+  await assertFails(
+    mgrDb.collection("announcements").doc("ann_bad2").set({
+      title: "Mgr Notice",
+      message: "Only admin can broadcast",
+      targetRoles: ["CUSTOMER"],
+      senderId: mgrUid,
+      senderName: "Mgr",
+      active: true,
+      createdAtMillis: Date.now(),
+      createdAt: past(500),
+    })
+  );
+  await assertFails(techDb.collection("announcements").doc("ann_001").delete());
+
+  // Admin can delete announcement
+  await assertSucceeds(adminDb.collection("announcements").doc("ann_001").delete());
+});
+
+
 
 
 

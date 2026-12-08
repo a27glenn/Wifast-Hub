@@ -1,4 +1,5 @@
 import {
+  ANNOUNCEMENT_POPUP_DURATION_MS,
   APP_INVITE_BASE_URL,
   CITY_GPS_PRESETS,
   DEVICE_ESTIMATE_CATALOG,
@@ -18,6 +19,7 @@ import {
   addRecentKbSearch,
   answerRepairAiAssistantQuery,
   buildAffiliateInviteLink,
+  buildExternalBrowserLaunchUrl,
   buildRepairSummaryPrintHtml,
   buildUnifiedPartnerHistory,
   calculateDeliveryFeeCentavos,
@@ -42,13 +44,16 @@ import {
   generateDeterministicQrMatrix,
   generatePartnerCodeForUid,
   hasCustomerRecordedPayment,
+  isInAppMessengerBrowser,
   isPartnerHighRisk,
+  normalizeAdSenseConfig,
   normalizeBeepConfig,
   normalizeLanguageCode,
   parsePesosToCentavos,
   recommendAutoSchedule,
   renderQrSvg,
   searchKnowledgeBase,
+  shouldShowAnnouncementPopup,
   sortTechniciansOnlineFirst,
   summarizePartnerHistory,
   translateUi
@@ -214,6 +219,19 @@ const dom = {
   liveBannerHost: document.getElementById("liveBannerHost"),
   toastBanner: document.getElementById("toastBanner"),
   dynamicTabPanel: document.getElementById("tab-dynamic"),
+
+  messengerInAppBanner: document.getElementById("messengerInAppBanner"),
+  messengerOpenNewTabLink: document.getElementById("messengerOpenNewTabLink"),
+  messengerDismissBtn: document.getElementById("messengerDismissBtn"),
+  wifastAdsenseFrontHost: document.getElementById("wifastAdsenseFrontHost"),
+  wifastAdsenseWsHost: document.getElementById("wifastAdsenseWsHost"),
+  announcementPopupOverlay: document.getElementById("announcementPopupOverlay"),
+  annPopupTitle: document.getElementById("annPopupTitle"),
+  annPopupMessage: document.getElementById("annPopupMessage"),
+  annPopupMeta: document.getElementById("annPopupMeta"),
+  annPopupCountdown: document.getElementById("annPopupCountdown"),
+  annPopupProgressBar: document.getElementById("annPopupProgressBar"),
+  annPopupCloseBtn: document.getElementById("annPopupCloseBtn"),
 
   modalBackdrop: document.getElementById("modalBackdrop"),
   modalDialog: document.getElementById("modalDialog")
@@ -653,6 +671,12 @@ const state = {
   activeOrderProductId: null,
   seenNotifIds: new Set(),
   notificationsInitialized: false,
+  announcements: [],
+  seenAnnouncementIds: new Set(),
+  announcementSessionStartedAt: Date.now(),
+  activeAnnouncementTimer: null,
+  activeAnnouncementCountdownTimer: null,
+  storefrontPlatformSettings: null,
   toastTimer: null
 };
 
@@ -824,11 +848,204 @@ function saveInboundReferral(code) {
 
 async function openExternalUrl(url) {
   const safe = String(url || "").trim();
-  if (!/^https?:\/\//i.test(safe)) {
+  if (!/^(https?:|intent:)/i.test(safe)) {
     showToast("Invalid external URL.", true);
     return;
   }
-  window.open(safe, "_blank", "noopener,noreferrer");
+  const launchUrl = /^https?:/i.test(safe)
+    ? buildExternalBrowserLaunchUrl(safe, typeof navigator !== "undefined" ? navigator.userAgent : "")
+    : safe;
+  let win = null;
+  try {
+    win = window.open(launchUrl, "_blank", "noopener,noreferrer");
+  } catch {
+    win = null;
+  }
+  if (!win || win.closed) {
+    const a = document.createElement("a");
+    a.href = launchUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+}
+
+function loadPersistedSeenSet(storageKey) {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string" && x) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function persistSeenSet(storageKey, idSet) {
+  try {
+    const arr = Array.from(idSet || []).slice(-300);
+    localStorage.setItem(storageKey, JSON.stringify(arr));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function getNotifiedStorageKey(uid = "") {
+  return `wifast_notified_ids_${uid || "guest"}`;
+}
+
+function getSeenAnnStorageKey(uid = "") {
+  return `wifast_seen_ann_${uid || "guest"}`;
+}
+
+function hideAnnouncementPopup() {
+  if (state.activeAnnouncementTimer) {
+    clearTimeout(state.activeAnnouncementTimer);
+    state.activeAnnouncementTimer = null;
+  }
+  if (state.activeAnnouncementCountdownTimer) {
+    clearInterval(state.activeAnnouncementCountdownTimer);
+    state.activeAnnouncementCountdownTimer = null;
+  }
+  dom.announcementPopupOverlay?.classList.add("hidden");
+}
+
+function showAnnouncementPopup(announcement) {
+  if (!announcement || !dom.announcementPopupOverlay) return;
+  hideAnnouncementPopup();
+
+  if (dom.annPopupTitle) {
+    dom.annPopupTitle.textContent = String(announcement.title || "WiFast Announcement");
+  }
+  if (dom.annPopupMessage) {
+    dom.annPopupMessage.textContent = String(announcement.message || "");
+  }
+  if (dom.annPopupMeta) {
+    const who = announcement.sentByName || "WiFast Admin";
+    const when = formatDateTime(announcement.createdAt || announcement.createdAtMillis || Date.now());
+    dom.annPopupMeta.textContent = `From ${who} • ${when}`;
+  }
+
+  let remainingSec = Math.max(1, Math.round(ANNOUNCEMENT_POPUP_DURATION_MS / 1000));
+  if (dom.annPopupCountdown) {
+    dom.annPopupCountdown.textContent = `Closing in ${remainingSec}s…`;
+  }
+  if (dom.annPopupProgressBar) {
+    dom.annPopupProgressBar.style.animation = "none";
+    void dom.annPopupProgressBar.offsetWidth;
+    dom.annPopupProgressBar.style.animation = "";
+  }
+
+  dom.announcementPopupOverlay.classList.remove("hidden");
+
+  state.activeAnnouncementCountdownTimer = setInterval(() => {
+    remainingSec = Math.max(0, remainingSec - 1);
+    if (dom.annPopupCountdown) {
+      dom.annPopupCountdown.textContent = remainingSec > 0 ? `Closing in ${remainingSec}s…` : "Closing…";
+    }
+  }, 1000);
+
+  state.activeAnnouncementTimer = setTimeout(() => {
+    hideAnnouncementPopup();
+  }, ANNOUNCEMENT_POPUP_DURATION_MS);
+}
+
+function syncGoogleAdSense(overrideSettings = null) {
+  const settings = overrideSettings || state.platformSettings || state.storefrontPlatformSettings;
+  const cfg = normalizeAdSenseConfig(settings);
+  const hosts = [dom.wifastAdsenseFrontHost, dom.wifastAdsenseWsHost].filter(Boolean);
+
+  if (!cfg.shouldRenderAds) {
+    document.querySelectorAll("script[data-wifast-adsense]").forEach((s) => s.remove());
+    hosts.forEach((host) => {
+      host.innerHTML = "";
+      host.removeAttribute("data-rendered-key");
+      host.classList.add("hidden");
+    });
+    return;
+  }
+
+  const existingScript = document.querySelector("script[data-wifast-adsense]");
+  if (!existingScript || existingScript.dataset.clientId !== cfg.clientId) {
+    existingScript?.remove();
+    const scriptEl = document.createElement("script");
+    scriptEl.async = true;
+    scriptEl.crossOrigin = "anonymous";
+    scriptEl.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(cfg.clientId)}`;
+    scriptEl.setAttribute("data-wifast-adsense", "1");
+    scriptEl.dataset.clientId = cfg.clientId;
+    document.head.appendChild(scriptEl);
+  }
+
+  const frontVisible = Boolean(dom.frontStoreView && !dom.frontStoreView.classList.contains("hidden"));
+  const wsVisible = Boolean(dom.workspaceView && !dom.workspaceView.classList.contains("hidden"));
+  const targetHost = frontVisible ? dom.wifastAdsenseFrontHost : wsVisible ? dom.wifastAdsenseWsHost : null;
+  const renderKey = `${cfg.clientId}|${cfg.slotId}`;
+
+  hosts.forEach((host) => {
+    if (host !== targetHost) {
+      host.classList.add("hidden");
+      return;
+    }
+    host.classList.remove("hidden");
+    if (host.dataset.renderedKey === renderKey) return;
+    host.dataset.renderedKey = renderKey;
+    const slotAttr = cfg.slotId ? ` data-ad-slot="${escapeHtml(cfg.slotId)}"` : "";
+    host.innerHTML = `
+      <div class="adsense-slot-label">Sponsored Ad</div>
+      <ins class="adsbygoogle"
+           style="display:block;min-height:60px;"
+           data-ad-client="${escapeHtml(cfg.clientId)}"${slotAttr}
+           data-ad-format="auto"
+           data-full-width-responsive="true"></ins>
+    `;
+    try {
+      (window.adsbygoogle = window.adsbygoogle || []).push({});
+    } catch {
+      // AdSense script still loading or blocked by client extension
+    }
+  });
+}
+
+function initMessengerInAppSupport() {
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const inMessenger = isInAppMessengerBrowser(ua);
+  if (inMessenger && dom.messengerInAppBanner && dom.messengerOpenNewTabLink) {
+    dom.messengerOpenNewTabLink.href = buildExternalBrowserLaunchUrl(window.location.href, ua);
+    dom.messengerInAppBanner.classList.remove("hidden");
+  }
+  dom.messengerDismissBtn?.addEventListener("click", () => {
+    dom.messengerInAppBanner?.classList.add("hidden");
+  });
+
+  if (!document.body.dataset.messengerLinkInterceptorBound) {
+    document.body.dataset.messengerLinkInterceptorBound = "1";
+    document.addEventListener("click", (ev) => {
+      const anchor = ev.target?.closest?.("a[href]");
+      if (!anchor || anchor.hasAttribute("download")) return;
+      const href = String(anchor.getAttribute("href") || "").trim();
+      if (!href || href.startsWith("#") || href.startsWith("javascript:")) return;
+      if (/^https?:/i.test(href)) {
+        const isExternal = (() => {
+          try {
+            return new URL(href, window.location.href).origin !== window.location.origin;
+          } catch {
+            return false;
+          }
+        })();
+        if (isExternal || inMessenger) {
+          anchor.setAttribute("target", "_blank");
+          anchor.setAttribute("rel", "noopener noreferrer");
+          if (inMessenger && anchor.id !== "messengerOpenNewTabLink") {
+            ev.preventDefault();
+            openExternalUrl(href);
+          }
+        }
+      }
+    });
+  }
 }
 
 async function copyText(text, label = "Copied to clipboard") {
@@ -847,31 +1064,25 @@ function playConfiguredNotificationBeep(overrideSettings = null, forcePlay = fal
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
-    const now = ctx.currentTime;
+    const start = ctx.currentTime;
     const durSec = Math.max(0.08, cfg.durationMs / 1000);
-    const gapSec = 0.08;
     const peakGain = Math.min(0.45, Math.max(0.03, (cfg.volume / 100) * 0.35));
     const oscType = cfg.preset === "URGENT_BUZZ" ? "triangle" : "sine";
 
-    for (let i = 0; i < cfg.repeat; i++) {
-      const start = now + i * (durSec + gapSec);
-      const toneFreq =
-        cfg.preset === "CHIME" && i > 0
-          ? Math.min(2400, Math.round(cfg.freqHz * 1.25))
-          : cfg.freqHz;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = oscType;
-      osc.frequency.setValueAtTime(toneFreq, start);
-      gain.gain.setValueAtTime(0.001, start);
-      gain.gain.exponentialRampToValueAtTime(peakGain, start + Math.min(0.03, durSec * 0.2));
-      gain.gain.exponentialRampToValueAtTime(0.001, start + durSec);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + durSec + 0.02);
-    }
-    const totalMs = Math.ceil(cfg.repeat * (cfg.durationMs + 80)) + 250;
+    // Strict once-only notification tone — never repeat
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = oscType;
+    osc.frequency.setValueAtTime(cfg.freqHz, start);
+    gain.gain.setValueAtTime(0.001, start);
+    gain.gain.exponentialRampToValueAtTime(peakGain, start + Math.min(0.03, durSec * 0.2));
+    gain.gain.exponentialRampToValueAtTime(0.001, start + durSec);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + durSec + 0.02);
+
+    const totalMs = Math.ceil(cfg.durationMs) + 250;
     setTimeout(() => ctx.close().catch(() => {}), totalMs);
   } catch {
     // Ignore browser autoplay restriction
@@ -2656,21 +2867,21 @@ function renderAffiliateTab() {
         <strong>Shareable Browser Links (₱50.00 commission per qualified booking/order)</strong>
         <div class="mt-8">
           <div class="row-between mt-8">
-            <span class="small mono" style="word-break:break-all;">App Invite: ${escapeHtml(appLink)}</span>
+            <span class="small mono" style="word-break:break-all;">App Invite: <a href="${escapeHtml(appLink)}" target="_blank" rel="noopener noreferrer">${escapeHtml(appLink)}</a></span>
             <div class="row-gap">
               <button class="btn btn-outline btn-sm" data-copy-link="${escapeHtml(appLink)}" type="button">Copy</button>
               <button class="btn btn-outline btn-sm" data-open-link="${escapeHtml(appLink)}" type="button">Open</button>
             </div>
           </div>
           <div class="row-between mt-8">
-            <span class="small mono" style="word-break:break-all;">Repair Invite: ${escapeHtml(repairLink)}</span>
+            <span class="small mono" style="word-break:break-all;">Repair Invite: <a href="${escapeHtml(repairLink)}" target="_blank" rel="noopener noreferrer">${escapeHtml(repairLink)}</a></span>
             <div class="row-gap">
               <button class="btn btn-outline btn-sm" data-copy-link="${escapeHtml(repairLink)}" type="button">Copy</button>
               <button class="btn btn-outline btn-sm" data-open-link="${escapeHtml(repairLink)}" type="button">Open</button>
             </div>
           </div>
           <div class="row-between mt-8">
-            <span class="small mono" style="word-break:break-all;">Product Shop: ${escapeHtml(productLink)}</span>
+            <span class="small mono" style="word-break:break-all;">Product Shop: <a href="${escapeHtml(productLink)}" target="_blank" rel="noopener noreferrer">${escapeHtml(productLink)}</a></span>
             <div class="row-gap">
               <button class="btn btn-outline btn-sm" data-copy-link="${escapeHtml(productLink)}" type="button">Copy</button>
               <button class="btn btn-outline btn-sm" data-open-link="${escapeHtml(productLink)}" type="button">Open</button>
@@ -4611,8 +4822,10 @@ function maybeOpenPendingDeepLink() {
 function startWorkspaceSubscription(uid, roleAuth) {
   stopAllSubscriptions();
   state.wishlistIds = loadWishlistIds(uid);
-  state.seenNotifIds.clear();
+  state.seenNotifIds = loadPersistedSeenSet(getNotifiedStorageKey(uid));
   state.notificationsInitialized = false;
+  state.seenAnnouncementIds = loadPersistedSeenSet(getSeenAnnStorageKey(uid));
+  state.announcementSessionStartedAt = Date.now();
 
   state.workspaceUnsub = subscribeCustomerWorkspace(uid, {
     onUserProfile: (profile) => {
@@ -4621,6 +4834,7 @@ function startWorkspaceSubscription(uid, roleAuth) {
     },
     onPlatformSettings: (settings) => {
       state.platformSettings = settings;
+      syncGoogleAdSense(settings);
       renderActiveTab();
     },
     onJobs: (jobs) => {
@@ -4646,14 +4860,24 @@ function startWorkspaceSubscription(uid, roleAuth) {
     },
     onNotifications: (notifications) => {
       state.notifications = notifications;
+      const seenKey = getNotifiedStorageKey(uid);
       if (!state.notificationsInitialized) {
-        notifications.forEach((n) => state.seenNotifIds.add(n.id));
+        let changed = false;
+        notifications.forEach((n) => {
+          if (n?.id && !state.seenNotifIds.has(n.id)) {
+            state.seenNotifIds.add(n.id);
+            changed = true;
+          }
+        });
+        if (changed) persistSeenSet(seenKey, state.seenNotifIds);
         state.notificationsInitialized = true;
       } else {
         let shouldBeep = false;
+        let changed = false;
         notifications.forEach((n) => {
-          if (!state.seenNotifIds.has(n.id)) {
+          if (n?.id && !state.seenNotifIds.has(n.id)) {
             state.seenNotifIds.add(n.id);
+            changed = true;
             if (!n.read) {
               shouldBeep = true;
               showBrowserNotification(n.title || "WiFast Update", n.body || "");
@@ -4661,6 +4885,7 @@ function startWorkspaceSubscription(uid, roleAuth) {
             }
           }
         });
+        if (changed) persistSeenSet(seenKey, state.seenNotifIds);
         if (shouldBeep) {
           playConfiguredNotificationBeep();
         }
@@ -4694,6 +4919,42 @@ function startWorkspaceSubscription(uid, roleAuth) {
     onBranches: (branches) => {
       state.branches = branches;
       renderActiveTab();
+    },
+    onAnnouncements: (announcements) => {
+      const list = Array.isArray(announcements) ? announcements : [];
+      state.announcements = list;
+      const annSeenKey = getSeenAnnStorageKey(uid);
+      const nowMs = Date.now();
+      const sorted = [...list].sort(
+        (a, b) => toSortMillis(a.createdAt || a.createdAtMillis) - toSortMillis(b.createdAt || b.createdAtMillis)
+      );
+      let latestMatch = null;
+      let changed = false;
+      sorted.forEach((ann) => {
+        if (
+          shouldShowAnnouncementPopup(ann, {
+            workspaceMode: state.workspaceMode,
+            roleAuth: state.roleAuth,
+            seenIds: state.seenAnnouncementIds,
+            sessionStartedAtMillis: state.announcementSessionStartedAt,
+            nowMillis: nowMs
+          })
+        ) {
+          state.seenAnnouncementIds.add(ann.id);
+          changed = true;
+          latestMatch = ann;
+        }
+      });
+      if (changed) {
+        persistSeenSet(annSeenKey, state.seenAnnouncementIds);
+      }
+      if (latestMatch) {
+        playConfiguredNotificationBeep();
+        showAnnouncementPopup(latestMatch);
+      }
+      if (state.workspaceMode === "ADMIN" && state.activeTab === "adm-overview") {
+        renderActiveTab();
+      }
     },
     onStageSurveys: (surveys) => {
       state.stageSurveys = surveys;
@@ -4825,6 +5086,7 @@ function enterWorkspaceWithMode(mode) {
   dom.rolePickerView.classList.add("hidden");
   dom.workspaceView.classList.remove("hidden");
 
+  syncGoogleAdSense();
   const nextTab = isTabValidForMode(state.activeTab, mode) ? state.activeTab : defaultTabForMode(mode);
   switchTab(nextTab);
   maybeOpenPendingDeepLink();
@@ -5720,6 +5982,7 @@ function showPublicStorefrontScreen() {
   dom.authView.classList.add("hidden");
   dom.frontStoreView?.classList.remove("hidden");
   renderPublicStorefront();
+  syncGoogleAdSense();
   syncVisitorPresence("ONLINE");
 }
 
@@ -5729,6 +5992,7 @@ function showAuthScreen() {
   dom.workspaceView.classList.add("hidden");
   dom.rolePickerView.classList.add("hidden");
   dom.authView.classList.remove("hidden");
+  syncGoogleAdSense();
   syncVisitorPresence("ONLINE");
 }
 
@@ -6111,6 +6375,8 @@ async function initApp() {
 
   // Theme & Language controllers
   initThemeController();
+  initMessengerInAppSupport();
+  dom.annPopupCloseBtn?.addEventListener("click", () => hideAnnouncementPopup());
   applyLanguageToStaticDom();
   [dom.fsLangSelect, dom.authLangSelect, dom.wsLangSelect].forEach((sel) => {
     sel?.addEventListener("change", (ev) => {
@@ -6141,11 +6407,13 @@ async function initApp() {
   renderPublicStorefront();
   startStorefrontCarousel();
   loadPublicStorefrontData()
-    .then(({ products, banners, branches }) => {
+    .then(({ products, banners, branches, platformSettings }) => {
       state.storefrontProducts = products || [];
       state.storefrontBanners = banners || [];
       state.storefrontBranches = branches || [];
+      state.storefrontPlatformSettings = platformSettings || null;
       renderPublicStorefront();
+      syncGoogleAdSense(platformSettings);
     })
     .catch(() => {});
 

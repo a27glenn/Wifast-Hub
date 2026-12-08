@@ -2322,6 +2322,70 @@ class WiFastMarketplaceTest {
         composeRule.waitForIdle()
         assertTrue(clearOfflineCalled)
     }
+
+    @Test
+    fun `admin overview cards support broadcast 5s announcement and google adsense remove or return controls`() {
+        var sentTitle = ""
+        var sentMessage = ""
+        var sentTargets: List<String> = emptyList()
+        var savedAdEnabled: Boolean? = null
+        var savedAdClient = ""
+        var savedAdSlot = ""
+
+        composeRule.setContent {
+            WiFastTheme {
+                Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    com.example.ui.admin.AdminAnnouncementBroadcastCard(
+                        announcements = emptyList(),
+                        isBusy = false,
+                        onSendAnnouncement = { title, message, targets ->
+                            sentTitle = title
+                            sentMessage = message
+                            sentTargets = targets
+                        },
+                        onDeleteAnnouncement = {}
+                    )
+                    com.example.ui.admin.AdminGoogleAdSenseControlCard(
+                        settings = PlatformSettings(
+                            adsenseEnabled = false,
+                            adsenseClientId = "ca-pub-1234567890123456",
+                            adsenseSlotId = "9876543210"
+                        ),
+                        isBusy = false,
+                        onSaveAdSenseConfig = { enabled, clientId, slotId ->
+                            savedAdEnabled = enabled
+                            savedAdClient = clientId
+                            savedAdSlot = slotId
+                        }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Broadcast Announcement to Customers, Technicians & Managers
+        composeRule.onNodeWithTag("admin_announcement_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("admin_ann_title_input").performScrollTo().performTextInput("System Notice")
+        composeRule.onNodeWithTag("admin_ann_message_input").performScrollTo().performTextInput("Same-day technicians active nationwide.")
+        composeRule.onNodeWithTag("admin_ann_send_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("System Notice", sentTitle)
+        assertEquals("Same-day technicians active nationwide.", sentMessage)
+        assertEquals(listOf("CUSTOMER", "TECHNICIAN", "MANAGER"), sentTargets)
+
+        // 2. Google AdSense Return / Enable and Remove buttons
+        composeRule.onNodeWithTag("admin_adsense_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("admin_adsense_return_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(true, savedAdEnabled)
+        assertEquals("ca-pub-1234567890123456", savedAdClient)
+        assertEquals("9876543210", savedAdSlot)
+
+        composeRule.onNodeWithTag("admin_adsense_remove_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(false, savedAdEnabled)
+    }
 }
 
 

@@ -760,10 +760,12 @@ fun NotificationBeepSettingsSection(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = repeatInput,
-                    onValueChange = { raw -> if (raw.all { it.isDigit() } && raw.length <= 1) onRepeatChange(raw) },
-                    label = { Text("Repeat (1-5)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    value = "1",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = { Text("Repeat (Once Only)") },
+                    supportingText = { Text("Locked to 1x • Never repeats") },
                     singleLine = true,
                     modifier = Modifier
                         .weight(1f)

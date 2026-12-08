@@ -41,13 +41,24 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Close
 import com.example.auth.SignInRolePreferences
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.authStateFlow
 import com.example.auth.signOutUser
 import com.example.data.MarketplaceRepository
 import com.example.model.AffiliateCodeHelper
+import com.example.model.Announcement
+import com.example.model.AnnouncementHelper
 import com.example.model.UserRole
+import com.example.notifications.NotifiedEventStore
 import com.example.notifications.NotificationHelper
 import com.example.notifications.SoundAlertPlayer
 import com.example.ui.admin.AdminWorkspace
@@ -369,6 +380,7 @@ private fun WiFastMainShell(
     val allPartnerCollections by viewModel.allPartnerCollections.collectAsStateWithLifecycle()
     val myPartnerCollections by viewModel.myPartnerCollections.collectAsStateWithLifecycle()
     val visitorSessions by viewModel.visitorSessions.collectAsStateWithLifecycle()
+    val announcements by viewModel.announcements.collectAsStateWithLifecycle()
 
     val selectedJob by viewModel.selectedJob.collectAsStateWithLifecycle()
     val assignedTechnician by viewModel.assignedTechnicianProfile.collectAsStateWithLifecycle()
@@ -388,10 +400,16 @@ private fun WiFastMainShell(
         val currentIds = notifications.map { it.id }.toSet()
         val prevIds = seenNotificationIds
         if (prevIds == null) {
+            NotifiedEventStore.seedInitialKeys(context, currentIds.map { "notif_$it" })
             seenNotificationIds = currentIds
             return@LaunchedEffect
         }
-        val newlyArrived = notifications.filter { it.id !in prevIds && !it.read }
+        val newlyArrived = notifications.filter { notif ->
+            notif.id.isNotBlank() &&
+                notif.id !in prevIds &&
+                !notif.read &&
+                NotifiedEventStore.markOnceIfNew(context, "notif_${notif.id}")
+        }
         seenNotificationIds = prevIds + currentIds
         if (newlyArrived.isNotEmpty()) {
             SoundAlertPlayer.playNotificationBeep(context, platformSettings)
@@ -421,6 +439,44 @@ private fun WiFastMainShell(
                 message = if (latest.title.isNotBlank()) "${latest.title}: ${latest.body}" else latest.body,
                 duration = SnackbarDuration.Short
             )
+        }
+    }
+
+    val announcementSessionStartMillis = remember { System.currentTimeMillis() }
+    var seenAnnouncementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var activePopupAnnouncement by remember { mutableStateOf<Announcement?>(null) }
+    var popupCountdownSeconds by remember { mutableIntStateOf(5) }
+
+    LaunchedEffect(announcements, workspaceMode, isManager) {
+        val nowMs = System.currentTimeMillis()
+        val sorted = announcements.sortedBy {
+            if (it.createdAtMillis > 0L) it.createdAtMillis else (it.createdAt?.seconds ?: 0L) * 1000L
+        }
+        val unseenMatches = sorted.filter { ann ->
+            AnnouncementHelper.shouldShowPopup(
+                announcement = ann,
+                workspaceModeName = workspaceMode.name,
+                isManager = isManager,
+                seenIds = seenAnnouncementIds,
+                sessionStartedAtMillis = announcementSessionStartMillis,
+                nowMillis = nowMs
+            ) && NotifiedEventStore.markOnceIfNew(context, "ann_${ann.id}")
+        }
+        if (unseenMatches.isNotEmpty()) {
+            seenAnnouncementIds = seenAnnouncementIds + unseenMatches.map { it.id }
+            activePopupAnnouncement = unseenMatches.last()
+            SoundAlertPlayer.playNotificationBeep(context, platformSettings)
+        }
+    }
+
+    LaunchedEffect(activePopupAnnouncement?.id) {
+        val current = activePopupAnnouncement ?: return@LaunchedEffect
+        for (sec in 5 downTo 1) {
+            popupCountdownSeconds = sec
+            delay(1_000L)
+        }
+        if (activePopupAnnouncement?.id == current.id) {
+            activePopupAnnouncement = null
         }
     }
 
@@ -459,6 +515,14 @@ private fun WiFastMainShell(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
+            )
+            AdminAnnouncementPopupOverlay(
+                announcement = activePopupAnnouncement,
+                countdownSeconds = popupCountdownSeconds,
+                onDismiss = { activePopupAnnouncement = null },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
             )
         }
         return
@@ -1042,6 +1106,16 @@ private fun WiFastMainShell(
                                         partnerDepartments = partnerDepartments,
                                         visitorSessions = visitorSessions,
                                         onClearOfflineVisitors = { viewModel.adminClearOfflineVisitors() },
+                                        announcements = announcements,
+                                        onSendAnnouncement = { title, msg, targets ->
+                                            viewModel.adminSendAnnouncement(title, msg, targets)
+                                        },
+                                        onDeleteAnnouncement = { annId ->
+                                            viewModel.adminDeleteAnnouncement(annId)
+                                        },
+                                        onSaveAdSenseConfig = { enabled, clientId, slotId ->
+                                            viewModel.adminSaveAdSenseConfig(enabled, clientId, slotId)
+                                        },
                                         modifier = Modifier.weight(1f)
                                     )
                                 } else {
@@ -1121,6 +1195,102 @@ private fun WiFastMainShell(
                             )
                         }
                     }
+                }
+            }
+        }
+        AdminAnnouncementPopupOverlay(
+            announcement = activePopupAnnouncement,
+            countdownSeconds = popupCountdownSeconds,
+            onDismiss = { activePopupAnnouncement = null },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+        )
+    }
+}
+
+@Composable
+private fun AdminAnnouncementPopupOverlay(
+    announcement: Announcement?,
+    countdownSeconds: Int,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = announcement != null,
+        enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+        exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag("admin_announcement_popup_overlay")
+    ) {
+        if (announcement != null) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
+                modifier = Modifier.widthIn(max = 560.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Campaign,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "WiFast Announcement",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Closing in ${countdownSeconds}s",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Dismiss announcement",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = announcement.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        text = announcement.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    LinearProgressIndicator(
+                        progress = { (countdownSeconds.coerceIn(0, 5)) / 5f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }

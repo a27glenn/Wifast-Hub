@@ -30,6 +30,56 @@ import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.sin
 
+object NotifiedEventStore {
+    private const val PREFS_NAME = "wifast_notified_events"
+    private const val KEY_ORDERED_IDS = "ordered_event_ids"
+    private const val MAX_STORED_IDS = 300
+
+    private fun readOrderedList(context: Context): MutableList<String> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_ORDERED_IDS, "").orEmpty()
+        if (raw.isBlank()) return mutableListOf()
+        return raw.split("\n").map { it.trim() }.filter { it.isNotBlank() }.toMutableList()
+    }
+
+    private fun writeOrderedList(context: Context, list: List<String>) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val trimmed = if (list.size > MAX_STORED_IDS) list.takeLast(MAX_STORED_IDS) else list
+        prefs.edit().putString(KEY_ORDERED_IDS, trimmed.joinToString("\n")).apply()
+    }
+
+    @Synchronized
+    fun markOnceIfNew(context: Context, eventKey: String): Boolean {
+        val clean = eventKey.trim()
+        if (clean.isBlank()) return false
+        return runCatching {
+            val list = readOrderedList(context)
+            if (clean in list) return@runCatching false
+            list.add(clean)
+            writeOrderedList(context, list)
+            true
+        }.getOrDefault(false)
+    }
+
+    @Synchronized
+    fun seedInitialKeys(context: Context, keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        runCatching {
+            val list = readOrderedList(context)
+            val set = list.toHashSet()
+            var changed = false
+            keys.forEach { raw ->
+                val clean = raw.trim()
+                if (clean.isNotBlank() && set.add(clean)) {
+                    list.add(clean)
+                    changed = true
+                }
+            }
+            if (changed) writeOrderedList(context, list)
+        }
+    }
+}
+
 object SoundAlertPlayer {
     private const val PREFS_NAME = "wifast_beep_prefs"
     private const val KEY_ENABLED = "beep_enabled"
@@ -44,7 +94,7 @@ object SoundAlertPlayer {
         val preset: NotificationBeepPreset = NotificationBeepPreset.CLASSIC_BEEP,
         val freqHz: Int = 880,
         val durationMs: Int = 280,
-        val repeat: Int = 2,
+        val repeat: Int = 1,
         val volumePercent: Int = 80
     )
 
@@ -56,7 +106,7 @@ object SoundAlertPlayer {
                 .putString(KEY_PRESET, settings.notificationBeepPreset)
                 .putInt(KEY_FREQ_HZ, settings.notificationBeepFreqHz.toInt().coerceIn(220, 2400))
                 .putInt(KEY_DURATION_MS, settings.notificationBeepDurationMs.toInt().coerceIn(80, 1500))
-                .putInt(KEY_REPEAT, settings.notificationBeepRepeat.toInt().coerceIn(1, 5))
+                .putInt(KEY_REPEAT, 1)
                 .putInt(KEY_VOLUME, settings.notificationBeepVolume.toInt().coerceIn(10, 100))
                 .apply()
         }
@@ -70,7 +120,7 @@ object SoundAlertPlayer {
             preset = preset,
             freqHz = prefs.getInt(KEY_FREQ_HZ, preset.defaultFreqHz.toInt()).coerceIn(220, 2400),
             durationMs = prefs.getInt(KEY_DURATION_MS, preset.defaultDurationMs.toInt()).coerceIn(80, 1500),
-            repeat = prefs.getInt(KEY_REPEAT, preset.defaultRepeat.toInt()).coerceIn(1, 5),
+            repeat = 1,
             volumePercent = prefs.getInt(KEY_VOLUME, 80).coerceIn(10, 100)
         )
     }
@@ -95,7 +145,7 @@ object SoundAlertPlayer {
                 preset = preset,
                 freqHz = settings.notificationBeepFreqHz.toInt().coerceIn(220, 2400),
                 durationMs = settings.notificationBeepDurationMs.toInt().coerceIn(80, 1500),
-                repeat = settings.notificationBeepRepeat.toInt().coerceIn(1, 5),
+                repeat = 1,
                 volumePercent = settings.notificationBeepVolume.toInt().coerceIn(10, 100)
             )
         } else {
@@ -109,7 +159,7 @@ object SoundAlertPlayer {
         preset: NotificationBeepPreset,
         freqHz: Int,
         durationMs: Int,
-        repeat: Int,
+        repeat: Int = 1,
         volumePercent: Int
     ) {
         playSynthesizedBeep(
@@ -118,7 +168,7 @@ object SoundAlertPlayer {
                 preset = preset,
                 freqHz = freqHz.coerceIn(220, 2400),
                 durationMs = durationMs.coerceIn(80, 1500),
-                repeat = repeat.coerceIn(1, 5),
+                repeat = 1,
                 volumePercent = volumePercent.coerceIn(10, 100)
             )
         )
@@ -129,28 +179,17 @@ object SoundAlertPlayer {
             runCatching {
                 val sampleRate = 22050
                 val toneSamples = ((config.durationMs / 1000.0) * sampleRate).toInt().coerceAtLeast(1)
-                val gapSamples = (0.075 * sampleRate).toInt()
-                val totalSamples = config.repeat * toneSamples + (config.repeat - 1).coerceAtLeast(0) * gapSamples
-                val pcm = ShortArray(totalSamples)
+                val pcm = ShortArray(toneSamples)
                 val amplitude = (config.volumePercent / 100.0) * Short.MAX_VALUE * 0.65
+                val freq = config.freqHz.toDouble()
 
-                var cursor = 0
-                for (rep in 0 until config.repeat) {
-                    val freq = if (config.preset == NotificationBeepPreset.CHIME && rep > 0) {
-                        (config.freqHz * 1.25).coerceAtMost(2400.0)
-                    } else {
-                        config.freqHz.toDouble()
-                    }
-                    for (i in 0 until toneSamples) {
-                        val fadeIn = (i / (sampleRate * 0.012)).coerceAtMost(1.0)
-                        val fadeOut = ((toneSamples - 1 - i) / (sampleRate * 0.02)).coerceAtMost(1.0)
-                        val envelope = minOf(fadeIn, fadeOut)
-                        val wave = sin(2.0 * PI * freq * i / sampleRate)
-                        pcm[cursor++] = (wave * amplitude * envelope).toInt().toShort()
-                    }
-                    if (rep < config.repeat - 1) {
-                        cursor += gapSamples
-                    }
+                // Strictly single non-repeating tone (once only)
+                for (i in 0 until toneSamples) {
+                    val fadeIn = (i / (sampleRate * 0.012)).coerceAtMost(1.0)
+                    val fadeOut = ((toneSamples - 1 - i) / (sampleRate * 0.02)).coerceAtMost(1.0)
+                    val envelope = minOf(fadeIn, fadeOut)
+                    val wave = sin(2.0 * PI * freq * i / sampleRate)
+                    pcm[i] = (wave * amplitude * envelope).toInt().toShort()
                 }
 
                 val bufferBytes = pcm.size * 2
@@ -171,7 +210,7 @@ object SoundAlertPlayer {
                     .build()
                 track.write(pcm, 0, pcm.size)
                 track.play()
-                val sleepMs = config.repeat * (config.durationMs + 80L) + 180L
+                val sleepMs = config.durationMs + 180L
                 Thread.sleep(sleepMs)
                 track.stop()
                 track.release()
@@ -259,6 +298,7 @@ object NotificationHelper {
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
                 .build()
@@ -303,6 +343,11 @@ class WiFastFirebaseMessagingService : FirebaseMessagingService() {
             ?: "You have a live repair or delivery update."
         val eventType = message.data["eventType"].orEmpty()
         val relatedId = message.data["relatedId"].orEmpty()
+        val fcmKey = message.messageId?.takeIf { it.isNotBlank() }?.let { "fcm_id_$it" }
+            ?: "fcm_${eventType}_${relatedId}_${title}_${body}".take(120)
+        if (!NotifiedEventStore.markOnceIfNew(applicationContext, fcmKey)) {
+            return
+        }
         val isTechAlert = eventType in setOf(
             "TECH_JOB_ASSIGNED",
             "TECH_DELIVERY_ASSIGNED",
