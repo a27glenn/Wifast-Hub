@@ -1025,14 +1025,18 @@ object AffiliateCodeHelper {
         return "WF$body"
     }
 
+    private val LEGACY_HOSTING_ORIGIN_REGEX =
+        Regex("^https?://gen-lang-client-0101998663\\.(web\\.app|firebaseapp\\.com)(?=/|$|\\?|#)", RegexOption.IGNORE_CASE)
+
     fun normalizeBrowserUrl(rawUrl: String, fallback: String): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isBlank()) return fallback
-        return when {
+        val withScheme = when {
             trimmed.startsWith("https://", ignoreCase = true) ||
                 trimmed.startsWith("http://", ignoreCase = true) -> trimmed
             else -> "https://$trimmed"
         }
+        return LEGACY_HOSTING_ORIGIN_REGEX.replace(withScheme, APP_INVITE_BASE_URL)
     }
 
     fun buildInviteLink(

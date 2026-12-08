@@ -129,7 +129,20 @@ class MarketplaceRepository(
         observeQuery("repair_categories") { db.collection("repair_categories") }
 
     fun observePlatformSettings(): Flow<PlatformSettings?> =
-        observeDoc("platform_settings/config") { it.toObject(PlatformSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        observeDoc("platform_settings/config") { snap ->
+            snap.toObject(PlatformSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.let { cfg ->
+                cfg.copy(
+                    appInviteBaseUrl = AffiliateCodeHelper.normalizeBrowserUrl(
+                        cfg.appInviteBaseUrl,
+                        AffiliateCodeHelper.APP_INVITE_BASE_URL
+                    ),
+                    productShareBaseUrl = AffiliateCodeHelper.normalizeBrowserUrl(
+                        cfg.productShareBaseUrl,
+                        AffiliateCodeHelper.PRODUCT_SHARE_BASE_URL
+                    )
+                )
+            }
+        }
 
     // --- TECHNICIAN STREAMS ---
     fun observeApprovedTechnicians(): Flow<List<TechnicianProfile>> =
@@ -673,7 +686,8 @@ class MarketplaceRepository(
                 ).await()
             }
             val configRef = db.collection("platform_settings").document("config")
-            if (!configRef.get().await().exists()) {
+            val existingCfg = configRef.get().await()
+            if (!existingCfg.exists()) {
                 configRef.set(
                     mapOf(
                         "commissionRatePercent" to 20L,
@@ -695,6 +709,21 @@ class MarketplaceRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+            } else {
+                val curApp = existingCfg.getString("appInviteBaseUrl").orEmpty()
+                val curProd = existingCfg.getString("productShareBaseUrl").orEmpty()
+                val nextApp = AffiliateCodeHelper.normalizeBrowserUrl(curApp, AffiliateCodeHelper.APP_INVITE_BASE_URL).take(300)
+                val nextProd = AffiliateCodeHelper.normalizeBrowserUrl(curProd, AffiliateCodeHelper.PRODUCT_SHARE_BASE_URL).take(300)
+                if (nextApp != curApp || nextProd != curProd) {
+                    configRef.update(
+                        mapOf(
+                            "appInviteBaseUrl" to nextApp,
+                            "productShareBaseUrl" to nextProd,
+                            "updatedBy" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
         } else if (hasPendingRegistration && preferredSignInRole == UserRole.MANAGER &&
             !isAdminDoc && !isActiveCoAdmin && !isActiveManager && emailId.isNotBlank()

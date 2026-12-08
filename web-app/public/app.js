@@ -5,8 +5,6 @@ import {
   DIAGNOSTIC_QUIZ_QUESTIONS,
   FAQ_ITEMS,
   FIELD_TRACKING_LABELS,
-  FIRESTORE_DATABASE_ID,
-  FIREBASE_CONFIG,
   JOB_STATUS_LABELS,
   ORDER_STATUS_LABELS,
   PISOWIFI_PARTNER_AGREEMENT_TEXT,
@@ -3073,9 +3071,6 @@ function renderProfileTab() {
         <div class="mt-12 small">
           <div class="mt-8"><span class="muted">Account Number:</span> <strong class="mono">${escapeHtml(accountNo)}</strong></div>
           <div class="mt-8"><span class="muted">Google Account:</span> <strong>${escapeHtml(u.email || state.currentUser?.email || "")}</strong></div>
-          <div class="mt-8"><span class="muted">User UID:</span> <span class="mono">${escapeHtml(uid)}</span></div>
-          <div class="mt-8"><span class="muted">Firebase Project:</span> <span class="mono">${escapeHtml(FIREBASE_CONFIG.projectId)}</span></div>
-          <div class="mt-8"><span class="muted">Firestore DB:</span> <span class="mono">${escapeHtml(FIRESTORE_DATABASE_ID)}</span></div>
         </div>
         <div class="row-gap mt-16">
           ${

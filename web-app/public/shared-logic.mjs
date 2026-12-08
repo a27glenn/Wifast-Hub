@@ -461,11 +461,14 @@ export function normalizeEmailId(email) {
     .replace(/[^a-z0-9_-]/g, "_");
 }
 
+const LEGACY_HOSTING_ORIGIN_RE =
+  /^https?:\/\/gen-lang-client-0101998663\.(web\.app|firebaseapp\.com)(?=\/|$|\?|#)/i;
+
 export function normalizeBrowserUrl(rawUrl, fallback = APP_INVITE_BASE_URL) {
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed) return fallback;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  return withScheme.replace(LEGACY_HOSTING_ORIGIN_RE, APP_INVITE_BASE_URL);
 }
 
 export function generateAffiliateCodeForUid(uid) {

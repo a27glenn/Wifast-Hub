@@ -376,7 +376,8 @@ export async function ensureUserProfile(user, options = {}) {
         });
       }
       const cfgRef = doc(db, "platform_settings", "config");
-      if (!(await getDoc(cfgRef)).exists()) {
+      const cfgSnap = await getDoc(cfgRef);
+      if (!cfgSnap.exists()) {
         await setDoc(cfgRef, {
           commissionRatePercent: 20,
           paymentMethods: ["Cash", "GCash", "Bank Transfer"],
@@ -397,6 +398,18 @@ export async function ensureUserProfile(user, options = {}) {
           updatedBy: uid,
           updatedAt: serverTimestamp()
         });
+      } else {
+        const cfgData = cfgSnap.data() || {};
+        const nextAppUrl = normalizeBrowserUrl(cfgData.appInviteBaseUrl, APP_INVITE_BASE_URL).slice(0, 300);
+        const nextProdUrl = normalizeBrowserUrl(cfgData.productShareBaseUrl, PRODUCT_SHARE_BASE_URL).slice(0, 300);
+        if (nextAppUrl !== cfgData.appInviteBaseUrl || nextProdUrl !== cfgData.productShareBaseUrl) {
+          await updateDoc(cfgRef, {
+            appInviteBaseUrl: nextAppUrl,
+            productShareBaseUrl: nextProdUrl,
+            updatedBy: uid,
+            updatedAt: serverTimestamp()
+          });
+        }
       }
     } catch {
       // Ignore bootstrap collision
@@ -608,6 +621,15 @@ export async function applyAsManagerFromPicker(user, { displayName, phone, notes
   return mapDoc(await getDoc(mgrRef));
 }
 
+function normalizePlatformSettingsDoc(data) {
+  if (!data) return null;
+  return {
+    ...data,
+    appInviteBaseUrl: normalizeBrowserUrl(data.appInviteBaseUrl, APP_INVITE_BASE_URL),
+    productShareBaseUrl: normalizeBrowserUrl(data.productShareBaseUrl, PRODUCT_SHARE_BASE_URL)
+  };
+}
+
 export function subscribeCustomerWorkspace(uid, handlers) {
   const unsubs = [];
 
@@ -619,7 +641,7 @@ export function subscribeCustomerWorkspace(uid, handlers) {
 
   unsubs.push(
     onSnapshot(doc(db, "platform_settings", "config"), (snap) => {
-      handlers.onPlatformSettings(snap.exists() ? mapDoc(snap) : null);
+      handlers.onPlatformSettings(snap.exists() ? normalizePlatformSettingsDoc(mapDoc(snap)) : null);
     }, handlers.onError)
   );
 
@@ -4509,7 +4531,7 @@ export async function loadPublicStorefrontData() {
       : [];
   const platformSettings =
     cfgResult.status === "fulfilled" && cfgResult.value.exists()
-      ? cfgResult.value.data()
+      ? normalizePlatformSettingsDoc(cfgResult.value.data())
       : null;
   const branches =
     branchResult.status === "fulfilled" ? mapSnapshotList(branchResult.value) : [];

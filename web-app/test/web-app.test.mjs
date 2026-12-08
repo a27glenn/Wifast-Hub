@@ -169,6 +169,33 @@ test("Shared catalog and pricing parity holds for Web App", () => {
     buildAffiliateInviteLink({ code: "WF9988", targetType: "PRODUCT_ORDER", productId: "prod_1" }),
     `${PRODUCT_SHARE_BASE_URL}?id=prod_1&ref=WF9988&type=product`
   );
+  assert.equal(
+    buildAffiliateInviteLink({
+      code: "WFA3EGQ4FC",
+      targetType: "APP_DOWNLOAD",
+      customAppBaseUrl: "https://gen-lang-client-0101998663.web.app",
+      customProductBaseUrl: "https://gen-lang-client-0101998663.web.app/product"
+    }),
+    "https://wifast-hub.web.app?ref=WFA3EGQ4FC"
+  );
+  assert.equal(
+    buildAffiliateInviteLink({
+      code: "WFA3EGQ4FC",
+      targetType: "REPAIR_JOB",
+      customAppBaseUrl: "https://gen-lang-client-0101998663.web.app",
+      customProductBaseUrl: "https://gen-lang-client-0101998663.web.app/product"
+    }),
+    "https://wifast-hub.web.app?ref=WFA3EGQ4FC&type=repair"
+  );
+  assert.equal(
+    buildAffiliateInviteLink({
+      code: "WFA3EGQ4FC",
+      targetType: "PRODUCT_ORDER",
+      customAppBaseUrl: "https://gen-lang-client-0101998663.web.app",
+      customProductBaseUrl: "https://gen-lang-client-0101998663.web.app/product"
+    }),
+    "https://wifast-hub.web.app/product?ref=WFA3EGQ4FC&type=product"
+  );
 
   for (const device of DEVICE_ESTIMATE_CATALOG) {
     for (const issue of device.issues) {
@@ -362,6 +389,11 @@ test("Web App HTML, manifest, Firebase Hosting configs, and workflow parity asse
   assert.ok(indexHtml.includes('class="modal-backdrop role-picker-backdrop hidden"'));
   assert.ok(appJs.includes("closeRolePickerPopup"));
   assert.ok(appJs.includes("updateUnifiedWorkspaceRoleButton"));
+  assert.ok(appJs.includes("Account Number:"));
+  assert.ok(appJs.includes("Google Account:"));
+  assert.ok(!appJs.includes("User UID:"));
+  assert.ok(!appJs.includes("Firebase Project:"));
+  assert.ok(!appJs.includes("Firestore DB:"));
 
   assert.ok(indexHtml.includes('id="frontStoreView"'), "Web app must include #frontStoreView public storefront");
   assert.ok(indexHtml.includes('id="fsDownloadAndroidBtn"'), "Missing #fsDownloadAndroidBtn in index.html");

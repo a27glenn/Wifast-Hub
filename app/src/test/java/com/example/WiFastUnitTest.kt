@@ -1406,6 +1406,37 @@ class WiFastUnitTest {
         val decoded = com.google.zxing.qrcode.QRCodeReader().decode(bitmap)
         assertEquals("https://wifast-hub.web.app/download-android", decoded.text)
     }
+
+    @Test
+    fun `legacy gen-lang-client invite links automatically upgrade to wifast-hub web app`() {
+        assertEquals(
+            "https://wifast-hub.web.app?ref=WFA3EGQ4FC",
+            com.example.model.AffiliateCodeHelper.buildInviteLink(
+                code = "WFA3EGQ4FC",
+                targetType = com.example.model.AffiliateReferralType.APP_DOWNLOAD,
+                customAppBaseUrl = "https://gen-lang-client-0101998663.web.app",
+                customProductBaseUrl = "https://gen-lang-client-0101998663.web.app/product"
+            )
+        )
+        assertEquals(
+            "https://wifast-hub.web.app?ref=WFA3EGQ4FC&type=repair",
+            com.example.model.AffiliateCodeHelper.buildInviteLink(
+                code = "WFA3EGQ4FC",
+                targetType = com.example.model.AffiliateReferralType.REPAIR_JOB,
+                customAppBaseUrl = "https://gen-lang-client-0101998663.web.app",
+                customProductBaseUrl = "https://gen-lang-client-0101998663.web.app/product"
+            )
+        )
+        assertEquals(
+            "https://wifast-hub.web.app/product?ref=WFA3EGQ4FC&type=product",
+            com.example.model.AffiliateCodeHelper.buildInviteLink(
+                code = "WFA3EGQ4FC",
+                targetType = com.example.model.AffiliateReferralType.PRODUCT_ORDER,
+                customAppBaseUrl = "https://gen-lang-client-0101998663.web.app",
+                customProductBaseUrl = "https://gen-lang-client-0101998663.web.app/product"
+            )
+        )
+    }
 }
 
 
