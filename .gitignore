@@ -17,3 +17,10 @@ local.properties
 .env
 debug.keystore
 *-debug.log
+
+# Android signing keys - never upload to GitHub
+*.jks
+*.keystore
+
+# Firebase local cache
+.firebase/
